@@ -1,0 +1,22 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Кэши инструментов
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Локальное окружение
+.env
+
+# База данных
+apps/api/data/
+
+# Node
+node_modules/
+dist/
+
+# macOS
+.DS_Store

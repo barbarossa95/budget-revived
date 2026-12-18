@@ -1,0 +1,231 @@
+"""Тесты контракта OpenAPI: детерминированность, `operationId`, экспорт и проверка."""
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi import APIRouter
+
+from app import __version__, cli
+from app.api.router import API_PREFIX
+from app.core import openapi as openapi_module
+from app.core.openapi import (
+    DIFF_LINE_LIMIT,
+    OPENAPI_FILE,
+    operation_ids,
+    serialize_openapi,
+)
+from app.core.openapi import check_openapi as check_contract
+from app.core.openapi import export_openapi as export_contract
+from app.main import APP_TITLE, create_app
+from tests.helpers import make_test_settings
+
+
+def export_to(path: Path) -> str:
+    return export_contract(create_app(), path)
+
+
+def test_repeated_serialization_is_identical() -> None:
+    first = serialize_openapi(create_app())
+    second = serialize_openapi(create_app())
+
+    assert first == second
+
+
+def test_serialization_is_sorted_indented_and_newline_terminated() -> None:
+    text = serialize_openapi(create_app())
+
+    assert list(json.loads(text)) == sorted(json.loads(text))
+    assert text.endswith("}\n")
+    assert not text.endswith("\n\n")
+    assert "\r" not in text
+    assert json.dumps(json.loads(text), sort_keys=True, indent=2, ensure_ascii=False) + "\n" == text
+
+
+def test_serialization_keeps_non_ascii_text_readable() -> None:
+    text = serialize_openapi(create_app())
+
+    assert "\\u" not in text
+    assert "Проверка здоровья" in text
+
+
+def test_contract_contains_health_operation_with_operation_id() -> None:
+    text = serialize_openapi(create_app())
+    schema = json.loads(text)
+
+    assert schema["info"] == {"title": APP_TITLE, "version": __version__}
+    assert schema["paths"]["/api/health"]["get"]["operationId"] == "getHealth"
+    assert '"/api/health"' in text
+
+
+def test_all_operation_ids_are_unique() -> None:
+    identifiers = operation_ids(create_app().openapi())
+
+    assert identifiers == ["getHealth"]
+    assert len(set(identifiers)) == len(identifiers)
+
+
+def test_duplicate_operation_ids_are_rejected() -> None:
+    app = create_app(make_test_settings())
+    duplicate = APIRouter()
+
+    @duplicate.get("/health", operation_id="getHealth")
+    async def second_health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    app.include_router(duplicate, prefix="/duplicate")
+
+    with (
+        pytest.warns(UserWarning, match="Duplicate Operation ID"),
+        pytest.raises(ValueError, match="getHealth"),
+    ):
+        serialize_openapi(app)
+
+
+def test_export_writes_exactly_the_serialized_text(tmp_path: Path) -> None:
+    path = tmp_path / "openapi.json"
+
+    written = export_to(path)
+
+    assert path.read_bytes() == written.encode("utf-8")
+    assert path.read_text(encoding="utf-8") == serialize_openapi(create_app())
+
+
+def test_repeated_export_does_not_change_file(tmp_path: Path) -> None:
+    path = tmp_path / "openapi.json"
+    export_to(path)
+    before = path.read_bytes()
+
+    export_to(path)
+
+    assert path.read_bytes() == before
+
+
+def test_export_is_independent_of_environment(tmp_path: Path) -> None:
+    """Настройки окружения не должны попадать в контракт (схема доступна и в prod)."""
+    dev_file, prod_file = tmp_path / "dev.json", tmp_path / "prod.json"
+
+    dev = export_contract(create_app(make_test_settings(app_env="dev")), dev_file)
+    prod = export_contract(create_app(make_test_settings(app_env="prod")), prod_file)
+
+    assert dev == prod
+    assert dev_file.read_bytes() == prod_file.read_bytes()
+
+
+def test_cli_export_writes_contract_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "openapi.json"
+    monkeypatch.setattr(openapi_module, "OPENAPI_FILE", path)
+
+    exit_code = cli.export_openapi()
+
+    assert exit_code == 0
+    assert path.read_text(encoding="utf-8") == serialize_openapi(create_app())
+    assert str(path) in capsys.readouterr().out
+
+
+def test_default_contract_path_is_next_to_the_application() -> None:
+    assert OPENAPI_FILE.name == "openapi.json"
+    assert OPENAPI_FILE.parent.name == "api"
+    assert (OPENAPI_FILE.parent / "app" / "main.py").is_file()
+
+
+def diff_lines(report: str, prefix: str) -> list[str]:
+    return [line for line in report.splitlines() if line.startswith(prefix)]
+
+
+def test_check_passes_when_file_matches_code(tmp_path: Path) -> None:
+    path = tmp_path / "openapi.json"
+    export_to(path)
+
+    result = check_contract(create_app(), path)
+
+    assert result.is_up_to_date is True
+    assert result.report == ""
+
+
+def test_check_fails_for_hand_edited_file(tmp_path: Path) -> None:
+    path = tmp_path / "openapi.json"
+    export_to(path)
+    path.write_text(path.read_text(encoding="utf-8").replace('"ok"', '"OK"'), encoding="utf-8")
+
+    result = check_contract(create_app(), path)
+
+    assert result.is_up_to_date is False
+    assert any('"OK"' in line for line in diff_lines(result.report, "-"))
+    assert any('"ok"' in line for line in diff_lines(result.report, "+"))
+    assert "openapi.json (в репозитории)" in result.report
+    assert "openapi.json (из кода)" in result.report
+
+
+def test_check_fails_when_file_is_missing(tmp_path: Path) -> None:
+    result = check_contract(create_app(), tmp_path / "openapi.json")
+
+    assert result.is_up_to_date is False
+    assert "не найден" in result.report
+
+
+def test_check_detects_endpoint_added_without_export(tmp_path: Path) -> None:
+    path = tmp_path / "openapi.json"
+    export_to(path)
+    changed = create_app(make_test_settings())
+    extra = APIRouter()
+
+    @extra.get("/me")
+    async def me() -> dict[str, str]:
+        return {"name": "Имя"}
+
+    changed.include_router(extra, prefix=API_PREFIX)
+
+    result = check_contract(changed, path)
+
+    assert result.is_up_to_date is False
+    assert any('"/api/me"' in line for line in diff_lines(result.report, "+"))
+
+
+def test_check_detects_formatting_drift(tmp_path: Path) -> None:
+    path = tmp_path / "openapi.json"
+    export_to(path)
+    reformatted = json.dumps(json.loads(path.read_text(encoding="utf-8")), sort_keys=True, indent=4)
+    path.write_text(reformatted + "\n", encoding="utf-8")
+
+    assert check_contract(create_app(), path).is_up_to_date is False
+
+
+def test_diff_is_kept_short_for_large_changes(tmp_path: Path) -> None:
+    path = tmp_path / "openapi.json"
+    path.write_text("{}\n", encoding="utf-8")
+
+    report = check_contract(create_app(), path).report
+
+    lines = report.splitlines()
+    assert len(lines) == DIFF_LINE_LIMIT + 1
+    assert lines[-1] == f"… (diff обрезан до {DIFF_LINE_LIMIT} строк)"
+
+
+def test_cli_check_passes_for_actual_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "openapi.json"
+    export_to(path)
+    monkeypatch.setattr(openapi_module, "OPENAPI_FILE", path)
+
+    assert cli.check_openapi() == 0
+    assert "актуален" in capsys.readouterr().out
+
+
+def test_cli_check_fails_with_export_hint_for_hand_edited_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "openapi.json"
+    export_to(path)
+    path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    monkeypatch.setattr(openapi_module, "OPENAPI_FILE", path)
+
+    assert cli.check_openapi() == 1
+
+    stderr = capsys.readouterr().err
+    assert "pnpm openapi:export" in stderr
+    assert str(path) in stderr
+    assert "Контракт API актуален" not in stderr

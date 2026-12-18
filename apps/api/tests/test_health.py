@@ -1,0 +1,143 @@
+"""Тесты `GET /api/health` — сценарии из specs/service-health/spec.md."""
+
+import logging
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from sqlalchemy.exc import OperationalError
+
+from app.core.db import get_session
+from app.main import create_app
+from tests.helpers import BASE_URL, make_test_settings, running, sqlite_url
+
+HEALTH_PATH = "/api/health"
+HEALTHY_BODY = {"status": "ok", "database": "ok"}
+DEGRADED_BODY = {"status": "degraded", "database": "unavailable"}
+
+
+class FailingSession:
+    """Заглушка сессии, имитирующая ошибку при обращении к базе."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    async def execute(self, *args: Any, **kwargs: Any) -> Any:
+        raise self._error
+
+
+def app_with_failing_database(error: Exception) -> FastAPI:
+    app = create_app(make_test_settings())
+
+    async def failing_session() -> AsyncIterator[FailingSession]:
+        yield FailingSession(error)
+
+    app.dependency_overrides[get_session] = failing_session
+    return app
+
+
+def app_with_unreachable_database(parent: Path) -> FastAPI:
+    """База по пути, который невозможно открыть: вместо каталога лежит файл."""
+    blocker = parent / "not-a-directory"
+    blocker.write_text("", encoding="utf-8")
+    return create_app(
+        make_test_settings(database_url=sqlite_url(blocker / "secret-token" / "app.db"))
+    )
+
+
+async def get_health(app: FastAPI) -> httpx.Response:
+    async with running(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+            return await client.get(HEALTH_PATH)
+
+
+async def test_healthy_service_and_database(client: httpx.AsyncClient) -> None:
+    """Сценарий «Сервис и база данных доступны»."""
+    response = await client.get(HEALTH_PATH)
+
+    assert response.status_code == 200
+    assert response.json() == HEALTHY_BODY
+
+
+async def test_health_needs_no_authentication(client: httpx.AsyncClient) -> None:
+    response = await client.get(HEALTH_PATH)
+
+    assert "www-authenticate" not in response.headers
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("disk I/O error"),
+        OperationalError("SELECT 1", {}, Exception("database is locked")),
+    ],
+    ids=["os-error", "sqlalchemy-error"],
+)
+async def test_database_error_reports_degraded(error: Exception) -> None:
+    """Сценарий «База данных недоступна»: обращение к базе завершается ошибкой."""
+    response = await get_health(app_with_failing_database(error))
+
+    assert response.status_code == 503
+    assert response.json() == DEGRADED_BODY
+
+
+async def test_unreachable_database_reports_degraded(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Настоящая ошибка соединения с файловой базой, а не заглушка."""
+    app = app_with_unreachable_database(tmp_path)
+    with caplog.at_level(logging.ERROR, logger="app.api.health"):
+        response = await get_health(app)
+
+    assert response.status_code == 503
+    assert response.json() == DEGRADED_BODY
+    health_errors = [
+        record
+        for record in caplog.records
+        if record.name == "app.api.health" and record.levelno == logging.ERROR
+    ]
+    assert len(health_errors) == 1
+    exc_info = health_errors[0].exc_info
+    assert exc_info and exc_info[0] is not None
+    # Детали ошибки доступны в логе, хотя не попали в ответ.
+    assert "unable to open database file" in str(exc_info[1])
+
+
+async def test_degraded_response_hides_internal_details(tmp_path: Path) -> None:
+    """Сценарий «Ответ не содержит внутренних сведений»."""
+    response = await get_health(app_with_unreachable_database(tmp_path))
+
+    assert response.status_code == 503
+    assert response.json() == DEGRADED_BODY
+    assert set(response.json()) == {"status", "database"}
+
+    body = response.text.lower()
+    for internal_detail in (
+        "sqlite",
+        "secret-token",
+        "not-a-directory",
+        str(tmp_path),
+        "unable to open",
+        "operationalerror",
+    ):
+        assert internal_detail not in body
+
+
+def test_health_documents_both_response_forms() -> None:
+    schema = create_app(make_test_settings()).openapi()
+    operation = schema["paths"][HEALTH_PATH]["get"]
+
+    assert operation["operationId"] == "getHealth"
+    assert set(operation["responses"]) == {"200", "503"}
+    assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/HealthResponse"
+    }
+    assert operation["responses"]["503"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/HealthDegradedResponse"
+    }
+    assert set(schema["components"]["schemas"]) == {"HealthResponse", "HealthDegradedResponse"}
