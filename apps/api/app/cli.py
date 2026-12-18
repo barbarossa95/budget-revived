@@ -5,15 +5,16 @@ import sys
 import uvicorn
 
 from app.core import openapi
-from app.core.config import Settings
+from app.core.config import API_DIR, Settings
 from app.main import create_app
 
 EXPORT_HINT = "Выполните `pnpm openapi:export` и зафиксируйте обновлённый файл."
 
 DEV_HOST = "127.0.0.1"
 DEV_PORT = 8000
-# Следим только за кодом приложения: иначе uvicorn опрашивает и `.venv`.
-DEV_RELOAD_DIRS = ["app"]
+# Следим только за кодом приложения: иначе uvicorn опрашивает и `.venv`. Путь
+# абсолютный, чтобы сервер разработки работал из любого каталога репозитория.
+DEV_RELOAD_DIRS = [str(API_DIR / "app")]
 
 
 def dev() -> None:

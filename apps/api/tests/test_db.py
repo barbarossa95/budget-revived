@@ -8,25 +8,71 @@ import pytest
 from fastapi import Depends
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.api.router import API_PREFIX
-from app.core.db import Database, ensure_database_directory, get_session
-from tests.helpers import BASE_URL, get_database, make_app, running, sqlite_url
+from app.core.db import (
+    PRIVATE_DIRECTORY_MODE,
+    Database,
+    ensure_database_directory,
+    get_session,
+)
+from tests.helpers import (
+    BASE_URL,
+    app_session,
+    file_mode,
+    get_database,
+    make_app,
+    running,
+    sqlite_url,
+)
 
 
-async def test_app_connections_have_sqlite_pragmas_enabled(tmp_path: Path) -> None:
+async def dbapi_connection_of(connection: AsyncConnection) -> object:
+    """Физическое соединение с драйвером под соединением SQLAlchemy."""
+    return (await connection.get_raw_connection()).dbapi_connection
+
+
+async def test_each_new_app_connection_gets_sqlite_pragmas_enabled(tmp_path: Path) -> None:
     app = make_app(database_url=sqlite_url(tmp_path / "app.db"))
 
-    async with running(app):
-        # Несколько подключений подряд: прагмы действуют для каждого нового соединения.
-        for _ in range(3):
-            async with get_database(app).engine.connect() as connection:
-                foreign_keys = await connection.scalar(text("PRAGMA foreign_keys"))
-                journal_mode = await connection.scalar(text("PRAGMA journal_mode"))
+    async with (
+        running(app),
+        get_database(app).engine.connect() as first,
+        get_database(app).engine.connect() as second,
+    ):
+        # Два соединения открыты одновременно: пул не может выдать одно физическое
+        # соединение обоим, значит слушатель `connect` сработал для каждого из них.
+        assert (await dbapi_connection_of(first)) is not (await dbapi_connection_of(second))
+        for connection in (first, second):
+            foreign_keys = await connection.scalar(text("PRAGMA foreign_keys"))
+            journal_mode = await connection.scalar(text("PRAGMA journal_mode"))
 
             assert foreign_keys == 1
             assert journal_mode == "wal"
+
+
+def test_database_directory_is_created_for_owner_only(tmp_path: Path) -> None:
+    """Каталог базы — 0700 даже при «мягкой» маске процесса (в тестах она 022)."""
+    database_file = tmp_path / "nested" / "data" / "app.db"
+
+    ensure_database_directory(sqlite_url(database_file))
+
+    assert file_mode(database_file.parent) == PRIVATE_DIRECTORY_MODE
+
+
+async def test_app_creates_database_files_for_owner_only(tmp_path: Path) -> None:
+    """База, WAL и SHM создаются с правами 0600: данные хранятся в открытом виде."""
+    database_file = tmp_path / "data" / "app.db"
+    app = make_app(database_url=sqlite_url(database_file))
+
+    async with running(app), app_session(app) as session:
+        assert file_mode(database_file.parent) == 0o700
+        await session.execute(text("CREATE TABLE sample (id INTEGER PRIMARY KEY)"))
+        await session.commit()
+        modes = {path.name: file_mode(path) for path in database_file.parent.iterdir()}
+
+    assert modes == {"app.db": 0o600, "app.db-shm": 0o600, "app.db-wal": 0o600}
 
 
 async def test_missing_database_directory_is_created(tmp_path: Path) -> None:

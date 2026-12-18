@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
 from app.core.config import Settings
-from app.core.db import ensure_database_directory
+from app.core.db import ensure_database_directory, restrict_created_files
 from app.models.base import Base
 
 # Объект конфигурации Alembic с значениями из используемого ini-файла.
@@ -23,6 +23,8 @@ if config.config_file_name is not None:
 settings = Settings()
 # ConfigParser интерпретирует «%» как подстановку — экранируем.
 config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
+# База, созданная миграциями, с самого начала доступна только владельцу (0700/0600).
+restrict_created_files()
 ensure_database_directory(settings.database_url)
 
 # Метаданные моделей — для автогенерации миграций (alembic revision --autogenerate).
@@ -37,6 +39,7 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        render_as_batch=True,
     )
 
     with context.begin_transaction():
@@ -44,7 +47,9 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    # SQLite не умеет менять колонки и ограничения через ALTER: автогенерация
+    # выдаёт пакетные операции (op.batch_alter_table) — таблица пересоздаётся.
+    context.configure(connection=connection, target_metadata=target_metadata, render_as_batch=True)
 
     with context.begin_transaction():
         context.run_migrations()

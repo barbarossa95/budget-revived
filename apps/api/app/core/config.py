@@ -1,16 +1,30 @@
 """Настройки приложения из переменных окружения и локального файла `.env`."""
 
 import json
+import re
+from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BeforeValidator
+from pydantic import BeforeValidator, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 AppEnv = Literal["dev", "test", "prod"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
+# Каталог `apps/api`. Файл `.env`, база данных по умолчанию и относительные пути
+# в `DATABASE_URL` отсчитываются от него, а не от текущего каталога процесса:
+# команды одинаково работают и из корня репозитория, и из `apps/api`.
+API_DIR = Path(__file__).resolve().parents[2]
+ENV_FILE = API_DIR / ".env"
+
 DEFAULT_DATABASE_URL = "sqlite+aiosqlite:///./data/app.db"
 DEFAULT_CORS_ORIGINS = "http://localhost:5173"
+
+# Допустимый источник CORS: схема, хост и необязательный порт — без пути, параметров,
+# подстановочных знаков и `null`.
+ORIGIN_PATTERN = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]+(:[0-9]+)?", re.ASCII)
 
 
 def _parse_origins(value: object) -> object:
@@ -30,14 +44,73 @@ def _normalize_log_level(value: object) -> object:
     return value.strip().upper() if isinstance(value, str) else value
 
 
+def anchor_sqlite_path(url: str) -> str:
+    """Относительный путь файла SQLite отсчитывает от `apps/api`, а не от текущего каталога.
+
+    Абсолютные пути, `:memory:`, пустой адрес и адреса других СУБД не меняются.
+    Адрес, который не удалось разобрать, тоже: ошибка в нём покажется при создании движка.
+    """
+    try:
+        parsed = make_url(url)
+    except ArgumentError:
+        return url
+    database = parsed.database
+    if parsed.get_backend_name() != "sqlite" or not database or database == ":memory:":
+        return url
+    # Адрес вида `file:путь?параметры` SQLite тоже разбирает относительно текущего каталога.
+    prefix, location = ("file:", database[5:]) if database.startswith("file:") else ("", database)
+    path, separator, query = location.partition("?")
+    if not path or Path(path).is_absolute():
+        return url
+    anchored = f"{prefix}{API_DIR / path}{separator}{query}"
+    # Адрес пересобирает сам SQLAlchemy (`render_as_string` — обратное преобразование
+    # к `make_url`): движок снова разберёт его и получит тот же путь и те же параметры.
+    return parsed.set(database=anchored).render_as_string(hide_password=False)
+
+
 class Settings(BaseSettings):
     """Настройки приложения; переменные окружения имеют приоритет над `.env`."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     app_env: AppEnv = "dev"
     database_url: str = DEFAULT_DATABASE_URL
-    cors_origins: Annotated[list[str], NoDecode, BeforeValidator(_parse_origins)] = [
-        DEFAULT_CORS_ORIGINS
-    ]
+    # `None` — переменная не задана (см. `effective_cors_origins`); `[]` — CORS выключен.
+    cors_origins: Annotated[list[str] | None, NoDecode, BeforeValidator(_parse_origins)] = None
     log_level: Annotated[LogLevel, BeforeValidator(_normalize_log_level)] = "INFO"
+
+    @field_validator("database_url")
+    @classmethod
+    def _anchor_relative_sqlite_path(cls, url: str) -> str:
+        return anchor_sqlite_path(url)
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _validate_origins(cls, origins: list[str] | None) -> list[str] | None:
+        """Источник с путём, `*` или без схемы — ошибка запуска, а не «разрешить всем»."""
+        invalid = [origin for origin in origins or [] if not ORIGIN_PATTERN.fullmatch(origin)]
+        if invalid:
+            raise ValueError(
+                f"CORS_ORIGINS: недопустимый источник {', '.join(repr(o) for o in invalid)}. "
+                f"Укажите схему и хост с необязательным портом (например {DEFAULT_CORS_ORIGINS}) "
+                "без пути, параметров и подстановочных знаков."
+            )
+        return origins
+
+    @property
+    def effective_cors_origins(self) -> list[str]:
+        """Источники CORS с учётом значения по умолчанию.
+
+        Если `CORS_ORIGINS` не задан: в `dev` и `test` разрешён dev-сервер Vite по
+        умолчанию, а в `prod` это ошибка запуска — прод-источники задаются явно.
+        Явный пустой список CORS выключает (запросы из других источников не разрешаются).
+        """
+        if self.cors_origins is not None:
+            return self.cors_origins
+        if self.app_env == "prod":
+            raise ValueError(
+                "CORS_ORIGINS не задан: в prod перечислите разрешённые источники явно, "
+                "например CORS_ORIGINS=https://app.example (или оставьте список пустым, "
+                "чтобы выключить CORS)."
+            )
+        return [DEFAULT_CORS_ORIGINS]

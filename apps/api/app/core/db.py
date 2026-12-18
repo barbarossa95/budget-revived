@@ -1,6 +1,7 @@
 """База данных: асинхронный движок, фабрика сессий и зависимость для запросов."""
 
 import logging
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -20,9 +21,23 @@ logger = logging.getLogger(__name__)
 
 SQLITE_PRAGMAS = ("PRAGMA foreign_keys=ON", "PRAGMA journal_mode=WAL")
 
+# База хранит данные семьи в открытом виде: каталог и файлы доступны только владельцу.
+PRIVATE_DIRECTORY_MODE = 0o700
+PRIVATE_UMASK = 0o077
+
+
+def restrict_created_files() -> None:
+    """Новые файлы процесса (база, WAL/SHM) будут доступны только владельцу.
+
+    Файлы SQLite создаёт сама библиотека, поэтому права задаются маской процесса:
+    каталоги получаются `0700`, файлы — `0600`, независимо от `umask` оболочки.
+    Вызывается при старте приложения и в окружении миграций.
+    """
+    os.umask(PRIVATE_UMASK)
+
 
 def ensure_database_directory(database_url: str) -> None:
-    """Создаёт каталог для файла SQLite.
+    """Создаёт каталог для файла SQLite с правами `0700` (доступ только владельцу).
 
     Для остальных СУБД, а также для `:memory:` и пустого пути ничего не делает.
     """
@@ -35,7 +50,7 @@ def ensure_database_directory(database_url: str) -> None:
         or database.startswith("file:")
     ):
         return
-    Path(database).parent.mkdir(parents=True, exist_ok=True)
+    Path(database).parent.mkdir(mode=PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
 
 
 def _enable_sqlite_pragmas(engine: AsyncEngine) -> None:
@@ -80,7 +95,12 @@ class Database:
 
 
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
-    """Выдаёт одну сессию на запрос; движок берётся из состояния приложения."""
+    """Выдаёт одну сессию на запрос; движок берётся из состояния приложения.
+
+    Сессия не фиксирует изменения сама: маршрут, который пишет в базу, обязан вызвать
+    `session.commit()` явно (обычно — один раз, после всех изменений). Незафиксированная
+    транзакция откатывается при закрытии сессии в конце запроса.
+    """
     database: Database = request.app.state.database
     async with database.session_factory() as session:
         yield session

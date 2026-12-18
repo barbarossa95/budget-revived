@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
+from app.core.errors import describe_exception
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +44,11 @@ async def get_health(
     """Проверяет, что API отвечает и база данных выполняет запросы (`SELECT 1`)."""
     try:
         await session.execute(text("SELECT 1"))
-    except (SQLAlchemyError, OSError):
-        # Детали ошибки — только в серверный лог, не в ответ.
-        logger.exception("Проверка здоровья: база данных недоступна")
+    except (SQLAlchemyError, OSError) as error:
+        # Проверка здоровья приходит регулярно, поэтому в журнал — одна строка
+        # без трейсбейса; полный трейсбек — только при уровне DEBUG.
+        logger.error("Проверка здоровья: база данных недоступна — %s", describe_exception(error))
+        logger.debug("Проверка здоровья: подробности ошибки", exc_info=error)
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content=HealthDegradedResponse(status="degraded", database="unavailable").model_dump(),

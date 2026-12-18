@@ -3,12 +3,12 @@
   "private": true,
   "packageManager": "pnpm@10.34.6",
   "scripts": {
-    "dev": "uv run --directory apps/api api-dev",
-    "test": "uv run --directory apps/api pytest",
-    "lint": "uv run --directory apps/api ruff check . && uv run --directory apps/api ruff format --check .",
-    "typecheck": "uv run --directory apps/api mypy .",
-    "openapi:export": "uv run --directory apps/api api-export-openapi",
-    "openapi:check": "uv run --directory apps/api api-check-openapi",
+    "dev": "uv run --locked --directory apps/api api-dev",
+    "test": "uv run --locked --directory apps/api pytest",
+    "lint": "uv run --locked --directory apps/api ruff check . && uv run --locked --directory apps/api ruff format --check .",
+    "typecheck": "uv run --locked --directory apps/api mypy .",
+    "openapi:export": "uv run --locked --directory apps/api api-export-openapi",
+    "openapi:check": "uv run --locked --directory apps/api api-check-openapi",
     "check": "pnpm lint && pnpm typecheck && pnpm openapi:check && pnpm test"
   }
 }

@@ -1,0 +1,8 @@
+# Все текстовые файлы — с LF и в репозитории, и в рабочей копии, независимо
+# от платформы и настроек git: контракт apps/api/openapi.json сравнивается побайтно.
+* text=auto eol=lf
+
+# Файлы, фиксирующие зависимости и контракт, — всегда текст с LF.
+uv.lock text eol=lf
+pnpm-lock.yaml text eol=lf
+apps/api/openapi.json text eol=lf

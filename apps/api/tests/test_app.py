@@ -1,20 +1,23 @@
 """Тесты фабрики приложения."""
 
-from typing import Any
+import logging
+from typing import Any, cast
 
 import httpx
 import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute
+from starlette.middleware.cors import CORSMiddleware
 
 from app import __version__
 from app.api.router import API_PREFIX
 from app.core import openapi as openapi_module
 from app.core.openapi import generate_operation_id
-from app.main import APP_TITLE, create_app
+from app.main import APP_TITLE, INTERNAL_SERVER_ERROR_DETAIL, create_app
 from tests.helpers import BASE_URL, make_test_settings
 
 ALLOWED_ORIGIN = "http://localhost:5173"
+PROD_ORIGIN = "https://app.example"
 
 
 def make_app(**overrides: Any) -> FastAPI:
@@ -26,6 +29,25 @@ async def get(app: FastAPI, path: str, headers: dict[str, str] | None = None) ->
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
         return await client.get(path, headers=headers)
+
+
+async def preflight(app: FastAPI, origin: str) -> httpx.Response:
+    """Предварительный CORS-запрос к `GET /api/health` от заданного источника."""
+    headers = {
+        "Origin": origin,
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "authorization",
+    }
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        return await client.options(f"{API_PREFIX}/health", headers=headers)
+
+
+async def get_as_server(app: FastAPI, path: str) -> httpx.Response:
+    """Запрос, который видит клиент реального сервера: исключение не пробрасывается в тест."""
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        return await client.get(path)
 
 
 async def test_docs_in_dev_respond_with_cors_header_for_allowed_origin() -> None:
@@ -53,19 +75,108 @@ async def test_docs_do_not_allow_unknown_origin() -> None:
 
 
 async def test_preflight_request_is_allowed_for_configured_origin() -> None:
-    app = make_app(app_env="dev")
-    headers = {
-        "Origin": ALLOWED_ORIGIN,
-        "Access-Control-Request-Method": "GET",
-        "Access-Control-Request-Headers": "authorization",
-    }
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
-        response = await client.options(f"{API_PREFIX}/health", headers=headers)
+    response = await preflight(make_app(app_env="dev"), ALLOWED_ORIGIN)
 
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == ALLOWED_ORIGIN
     assert response.headers["access-control-allow-headers"] == "authorization"
+
+
+async def test_preflight_from_disallowed_origin_gets_no_cors_headers() -> None:
+    response = await preflight(make_app(app_env="dev"), "http://evil.example")
+
+    # Без `access-control-allow-origin` браузер отклоняет ответ, какие бы ещё
+    # заголовки CORS ни прислал Starlette.
+    assert response.status_code == 400
+    assert "access-control-allow-origin" not in response.headers
+
+
+async def test_preflight_in_prod_is_allowed_for_explicit_origin() -> None:
+    app = make_app(app_env="prod", cors_origins=[PROD_ORIGIN])
+
+    response = await preflight(app, PROD_ORIGIN)
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == PROD_ORIGIN
+
+
+async def test_preflight_is_refused_for_origin_outside_explicit_list() -> None:
+    app = make_app(app_env="prod", cors_origins=[PROD_ORIGIN])
+
+    response = await preflight(app, ALLOWED_ORIGIN)
+
+    assert "access-control-allow-origin" not in response.headers
+
+
+def app_with_failing_route() -> FastAPI:
+    """Приложение с маршрутом, который падает необработанным исключением."""
+    app = make_app(app_env="test")
+
+    @app.get(f"{API_PREFIX}/boom")
+    async def boom() -> dict[str, str]:
+        raise RuntimeError("secret-token: внутренние сведения о сбое")
+
+    return app
+
+
+async def test_unhandled_exception_returns_json_500_without_internal_details(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.ERROR, logger="app.main"):
+        response = await get_as_server(app_with_failing_route(), f"{API_PREFIX}/boom")
+
+    assert response.status_code == 500
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {"detail": INTERNAL_SERVER_ERROR_DETAIL}
+    for internal_detail in ("secret-token", "RuntimeError", "внутренние сведения", "Traceback"):
+        assert internal_detail not in response.text
+
+    # Причина сбоя остаётся в журнале одной строкой.
+    messages = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+    assert any("RuntimeError" in message and "secret-token" in message for message in messages)
+
+
+async def test_unknown_route_keeps_default_json_error() -> None:
+    """Обработчик не перекрывает штатные ошибки FastAPI (404 и другие)."""
+    response = await get_as_server(make_app(), f"{API_PREFIX}/missing")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Not Found"}
+
+
+def cors_origins_of(app: FastAPI) -> list[str]:
+    """Список источников, с которым middleware CORS добавлен в приложение."""
+    (middleware,) = [item for item in app.user_middleware if item.cls is CORSMiddleware]
+    return cast("list[str]", middleware.kwargs["allow_origins"])
+
+
+@pytest.mark.parametrize(
+    ("app_env", "cors_origins", "expected"),
+    [
+        ("dev", None, [ALLOWED_ORIGIN]),
+        ("test", None, [ALLOWED_ORIGIN]),
+        ("dev", [PROD_ORIGIN], [PROD_ORIGIN]),
+        ("prod", [PROD_ORIGIN], [PROD_ORIGIN]),
+        ("prod", [], []),
+    ],
+)
+def test_middleware_only_receives_explicit_or_dev_origins(
+    app_env: str, cors_origins: list[str] | None, expected: list[str]
+) -> None:
+    """Ни при какой настройке в middleware не попадает `*` или пустое значение вместо списка."""
+    app = create_app(make_test_settings(app_env=app_env, cors_origins=cors_origins))
+
+    assert cors_origins_of(app) == expected
+
+
+async def test_unset_origins_in_dev_allow_only_vite_default() -> None:
+    app = create_app(make_test_settings(cors_origins=None))
+
+    allowed = await preflight(app, ALLOWED_ORIGIN)
+    refused = await preflight(app, "http://evil.example")
+
+    assert allowed.headers["access-control-allow-origin"] == ALLOWED_ORIGIN
+    assert "access-control-allow-origin" not in refused.headers
 
 
 async def test_docs_and_openapi_are_disabled_in_prod() -> None:

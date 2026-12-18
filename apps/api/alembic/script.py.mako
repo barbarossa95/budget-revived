@@ -12,6 +12,7 @@ Create Date: ${create_date}
 from collections.abc import Sequence
 
 % if upgrades or downgrades:
+import sqlalchemy as sa
 from alembic import op
 % endif
 ${imports if imports else ""}

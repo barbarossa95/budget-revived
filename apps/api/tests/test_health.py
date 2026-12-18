@@ -86,26 +86,62 @@ async def test_database_error_reports_degraded(error: Exception) -> None:
     assert response.json() == DEGRADED_BODY
 
 
-async def test_unreachable_database_reports_degraded(
+async def get_health_repeatedly(app: FastAPI, times: int) -> list[httpx.Response]:
+    """Несколько запросов к одному запущенному приложению — как периодическая проверка."""
+    async with running(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+            return [await client.get(HEALTH_PATH) for _ in range(times)]
+
+
+async def test_unreachable_database_reports_degraded_without_flooding_the_log(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Настоящая ошибка соединения с файловой базой, а не заглушка."""
+    """Настоящая ошибка соединения с файловой базой, а не заглушка.
+
+    Пока база лежит, проверка здоровья приходит регулярно: в журнал — по одной строке
+    на запрос с классом и сообщением ошибки, без трейсбейса.
+    """
     app = app_with_unreachable_database(tmp_path)
     with caplog.at_level(logging.ERROR, logger="app.api.health"):
-        response = await get_health(app)
+        responses = await get_health_repeatedly(app, times=3)
 
-    assert response.status_code == 503
-    assert response.json() == DEGRADED_BODY
-    health_errors = [
+    assert [response.status_code for response in responses] == [503, 503, 503]
+    assert responses[0].json() == DEGRADED_BODY
+    errors = [record for record in caplog.records if record.name == "app.api.health"]
+    assert len(errors) == 3
+    assert all(record.levelno == logging.ERROR and record.exc_info is None for record in errors)
+    health_log = rendered(caplog, errors)
+    assert len(health_log.splitlines()) == 3
+    assert "Traceback" not in health_log
+    # Причина видна в журнале, хотя не попала в ответ.
+    assert "OperationalError" in errors[0].getMessage()
+    assert "unable to open database file" in errors[0].getMessage()
+
+
+async def test_unreachable_database_details_are_logged_at_debug_level(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = app_with_unreachable_database(tmp_path)
+    with caplog.at_level(logging.DEBUG, logger="app.api.health"):
+        await get_health(app)
+
+    details = [
         record
         for record in caplog.records
-        if record.name == "app.api.health" and record.levelno == logging.ERROR
+        if record.name == "app.api.health" and record.exc_info is not None
     ]
-    assert len(health_errors) == 1
-    exc_info = health_errors[0].exc_info
-    assert exc_info and exc_info[0] is not None
-    # Детали ошибки доступны в логе, хотя не попали в ответ.
-    assert "unable to open database file" in str(exc_info[1])
+    assert len(details) == 1
+    assert details[0].levelno == logging.DEBUG
+    exc_info = details[0].exc_info
+    assert isinstance(exc_info, tuple)
+    assert type(exc_info[1]).__name__ == "OperationalError"
+    assert "Traceback" in rendered(caplog, details)
+
+
+def rendered(caplog: pytest.LogCaptureFixture, records: list[logging.LogRecord]) -> str:
+    """Записи журнала в том виде, в каком их выводит обработчик, — вместе с трейсбеками."""
+    return "".join(f"{caplog.handler.format(record)}\n" for record in records)
 
 
 async def test_degraded_response_hides_internal_details(tmp_path: Path) -> None:

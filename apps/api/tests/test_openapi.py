@@ -1,10 +1,14 @@
 """Тесты контракта OpenAPI: детерминированность, `operationId`, экспорт и проверка."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
+from typing import Literal
 
 import pytest
-from fastapi import APIRouter
+from fastapi import APIRouter, FastAPI
+from pydantic import BaseModel
 
 from app import __version__, cli
 from app.api.router import API_PREFIX
@@ -229,3 +233,163 @@ def test_cli_check_fails_with_export_hint_for_hand_edited_contract(
     assert "pnpm openapi:export" in stderr
     assert str(path) in stderr
     assert "Контракт API актуален" not in stderr
+
+
+def test_committed_contract_is_byte_identical_to_the_generated_one() -> None:
+    """Сценарий «Файл актуален»: файл в репозитории — побайтно тот же текст, что
+    генерирует код приложения, поэтому клиент фронтенда строится из настоящего контракта."""
+    result = check_contract(create_app(), OPENAPI_FILE)
+
+    assert result.is_up_to_date, result.report
+    assert OPENAPI_FILE.read_bytes() == serialize_openapi(create_app()).encode("utf-8")
+
+
+class ProbeCreateRequest(BaseModel):
+    """Тело запроса пробного маршрута — существует только в этом тестовом модуле."""
+
+    name: str
+    amount: int
+
+
+class ProbeResponse(BaseModel):
+    id: str
+    name: str
+
+
+class ProbeUnavailableResponse(BaseModel):
+    status: Literal["unavailable"]
+
+
+PROBE_PATH = f"{API_PREFIX}/probes/{{probe_id}}"
+UNAVAILABLE_DESCRIPTION = "Хранилище недоступно"
+
+
+def app_with_probe_route() -> FastAPI:
+    """Приложение с «богатым» эндпоинтом: параметр пути, тело запроса, модель ответа
+    и ещё один код ответа. В настоящем приложении такого маршрута нет."""
+    app = create_app(make_test_settings())
+    router = APIRouter()
+
+    @router.post(
+        "/probes/{probe_id}",
+        response_model=ProbeResponse,
+        responses={
+            503: {"model": ProbeUnavailableResponse, "description": UNAVAILABLE_DESCRIPTION}
+        },
+    )
+    async def create_probe(probe_id: int, payload: ProbeCreateRequest) -> ProbeResponse:
+        return ProbeResponse(id=str(probe_id), name=payload.name)
+
+    app.include_router(router, prefix=API_PREFIX)
+    return app
+
+
+def test_new_endpoint_lands_in_export_with_parameters_and_schemas(tmp_path: Path) -> None:
+    """Сценарий «Новый эндпоинт попадает в экспорт»: путь, параметры и схемы запроса и ответа."""
+    path = tmp_path / "openapi.json"
+
+    export_contract(app_with_probe_route(), path)
+
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    operation = schema["paths"][PROBE_PATH]["post"]
+    assert operation["operationId"] == "postProbesByProbeId"
+
+    (parameter,) = operation["parameters"]
+    assert parameter["name"] == "probe_id"
+    assert parameter["in"] == "path"
+    assert parameter["required"] is True
+    assert parameter["schema"]["type"] == "integer"
+
+    assert operation["requestBody"]["required"] is True
+    json_content = operation["requestBody"]["content"]["application/json"]
+    assert json_content["schema"] == {"$ref": "#/components/schemas/ProbeCreateRequest"}
+
+    responses = operation["responses"]
+    assert responses["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/ProbeResponse"
+    }
+    assert responses["503"]["description"] == UNAVAILABLE_DESCRIPTION
+    assert responses["503"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/ProbeUnavailableResponse"
+    }
+
+    components = schema["components"]["schemas"]
+    assert components["ProbeCreateRequest"]["required"] == ["name", "amount"]
+    assert components["ProbeCreateRequest"]["properties"]["name"]["type"] == "string"
+    assert components["ProbeCreateRequest"]["properties"]["amount"]["type"] == "integer"
+    assert components["ProbeResponse"]["required"] == ["id", "name"]
+    assert components["ProbeUnavailableResponse"]["properties"]["status"]["const"] == "unavailable"
+
+
+def test_probe_route_never_reaches_the_real_app_or_the_committed_contract() -> None:
+    real = create_app().openapi()
+
+    assert PROBE_PATH not in real["paths"]
+    assert not [name for name in real["components"]["schemas"] if name.startswith("Probe")]
+    assert "Probe" not in OPENAPI_FILE.read_text(encoding="utf-8")
+
+
+# То же, что делает консольная команда `api-check-openapi` (см. [project.scripts]).
+CHECK_CLI = """
+from app import cli
+
+raise SystemExit(cli.check_openapi())
+"""
+
+# Команда проверки против приложения, в которое добавлен эндпоинт без экспорта контракта.
+CHECK_CLI_WITH_CHANGED_ENDPOINT = """
+from fastapi import APIRouter
+
+from app import cli
+from app.api.router import API_PREFIX
+from app.main import create_app as create_real_app
+
+
+def create_app_with_new_endpoint():
+    app = create_real_app()
+    router = APIRouter()
+
+    @router.get("/changed-without-export")
+    async def changed() -> dict[str, str]:
+        return {"status": "ok"}
+
+    app.include_router(router, prefix=API_PREFIX)
+    return app
+
+
+cli.create_app = create_app_with_new_endpoint
+raise SystemExit(cli.check_openapi())
+"""
+
+
+def run_cli(source: str | None, cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Запускает настоящую консольную команду `api-check-openapi` (или её эквивалент
+    с подменённым приложением) отдельным процессом и возвращает код выхода."""
+    command = (
+        [str(Path(sys.executable).parent / "api-check-openapi")]
+        if source is None
+        else [sys.executable, "-c", source]
+    )
+    return subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False)
+
+
+def test_check_cli_exits_zero_when_contract_is_in_sync(tmp_path: Path) -> None:
+    """Сценарий «Файл актуален»: команда завершается с кодом 0 — и не зависит от того,
+    из какого каталога запущена."""
+    result = run_cli(None, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert "Контракт API актуален" in result.stdout
+
+
+def test_check_cli_exits_non_zero_when_endpoint_changed_without_export(tmp_path: Path) -> None:
+    """Сценарий «Эндпоинт изменён без экспорта»: ненулевой код выхода и подсказка."""
+    committed = OPENAPI_FILE.read_bytes()
+
+    result = run_cli(CHECK_CLI_WITH_CHANGED_ENDPOINT, tmp_path)
+
+    assert result.returncode != 0
+    assert "pnpm openapi:export" in result.stderr
+    assert f"{API_PREFIX}/changed-without-export" in result.stderr
+    # Проверка только читает файл контракта.
+    assert OPENAPI_FILE.read_bytes() == committed

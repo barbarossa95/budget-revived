@@ -1,8 +1,152 @@
 """Тесты конвейера миграций Alembic."""
 
+import shutil
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
 from pathlib import Path
 
-from tests.helpers import run_alembic, sqlite_tables, sqlite_url
+import pytest
+
+from app.core.db import PRIVATE_DIRECTORY_MODE
+from tests.helpers import (
+    ALEMBIC_DIR,
+    API_DIR,
+    REPO_DIR,
+    alembic_environment,
+    file_mode,
+    run_alembic,
+    sqlite_rows,
+    sqlite_tables,
+    sqlite_url,
+)
+
+# Однодневная модель: живёт только во временном каталоге и в метаданных дочернего
+# процесса, поэтому в реальном приложении и в контракте ничего не появляется.
+PROBE_MODEL_V1 = """
+from sqlalchemy import Integer, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base
+
+
+class Probe(Base):
+    __tablename__ = "probe"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(50))
+"""
+# Та же таблица после изменения модели: уникальное ограничение и обязательная
+# колонка со значением по умолчанию.
+PROBE_MODEL_V2 = """
+from sqlalchemy import Integer, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base
+
+
+class Probe(Base):
+    __tablename__ = "probe"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(50), unique=True)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+"""
+
+# Загружает однодневную модель (она регистрирует таблицу в `Base.metadata`) и в том же
+# процессе запускает настоящий интерфейс командной строки Alembic.
+ALEMBIC_RUNNER = """
+import sys
+
+import throwaway  # noqa: F401
+
+from alembic.config import main
+
+main(argv=sys.argv[1:], prog="alembic")
+"""
+
+# Колонки `probe` после первой миграции: имя, тип, обязательность, значение по умолчанию.
+# `Mapped[str]` без `Optional` даёт `NOT NULL` (у `id` — первичный ключ).
+PROBE_COLUMNS_V1 = [
+    ("id", "INTEGER", 1, None),
+    ("name", "VARCHAR(50)", 1, None),
+]
+
+
+@pytest.fixture
+def sandbox(tmp_path: Path) -> Path:
+    """Временная копия окружения миграций.
+
+    Настоящие `env.py`, шаблон ревизии, `alembic.ini` и настройки линтера, но каталог
+    ревизий и вся работа — во временном каталоге.
+    """
+    project = tmp_path / "sandbox"
+    (project / "alembic").mkdir(parents=True)
+    for name in ("env.py", "script.py.mako"):
+        shutil.copy(ALEMBIC_DIR / name, project / "alembic" / name)
+    shutil.copy(API_DIR / "alembic.ini", project / "alembic.ini")
+    shutil.copy(API_DIR / "pyproject.toml", project / "pyproject.toml")
+    return project
+
+
+def write_model(project: Path, source: str) -> None:
+    (project / "throwaway.py").write_text(source.lstrip("\n"), encoding="utf-8")
+
+
+def run_with_model(
+    project: Path, database_url: str, *command: str
+) -> subprocess.CompletedProcess[str]:
+    """`alembic <command>` во временном проекте с загруженной однодневной моделью."""
+    return subprocess.run(
+        [sys.executable, "-c", ALEMBIC_RUNNER, *command],
+        cwd=project,
+        env=alembic_environment(database_url),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def revision_files(project: Path) -> list[Path]:
+    return sorted((project / "alembic" / "versions").glob("*.py"))
+
+
+def table_columns(database_file: Path, table: str) -> list[tuple[str, str, int, str | None]]:
+    """Колонки таблицы: имя, тип, обязательность (`notnull`) и значение по умолчанию."""
+    return [
+        (str(name), str(column_type), int(notnull), default)
+        for name, column_type, notnull, default in sqlite_rows(
+            database_file,
+            'SELECT name, type, "notnull", dflt_value FROM pragma_table_info(?)',
+            table,
+        )
+    ]
+
+
+def table_definition(database_file: Path, table: str) -> str:
+    """SQL-определение таблицы (`CREATE TABLE`) так, как оно хранится в базе."""
+    (definition,) = sqlite_rows(
+        database_file, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", table
+    )
+    return str(definition[0])
+
+
+def unique_constraint_columns(database_file: Path, table: str) -> set[str]:
+    """Колонки, на которых стоят уникальные ограничения таблицы.
+
+    Само имя ограничения SQLite в `pragma_index_list` не показывает (внутренний индекс
+    всегда называется `sqlite_autoindex_*`), поэтому имя проверяется в определении таблицы.
+    """
+    return {
+        str(column)
+        for (column,) in sqlite_rows(
+            database_file,
+            "SELECT ii.name FROM pragma_index_list(?) AS il JOIN pragma_index_info(il.name) AS ii "
+            "WHERE il.\"unique\" = 1 AND il.origin = 'u'",
+            table,
+        )
+    }
 
 
 def test_upgrade_head_on_clean_database_creates_only_alembic_table(tmp_path: Path) -> None:
@@ -21,3 +165,111 @@ def test_downgrade_base_on_clean_database_succeeds(tmp_path: Path) -> None:
     result = run_alembic(url, "downgrade", "base")
 
     assert result.returncode == 0, result.stderr
+
+
+def test_alembic_ini_is_ascii_only() -> None:
+    """Alembic читает ini в кодировке локали: при `LC_ALL=C` не-ASCII комментарий
+    ломает любую команду."""
+    assert (API_DIR / "alembic.ini").read_bytes().isascii()
+
+
+def test_alembic_works_under_c_locale(tmp_path: Path) -> None:
+    database_file = tmp_path / "c-locale" / "app.db"
+
+    result = run_alembic(
+        sqlite_url(database_file), "upgrade", "head", env={"LC_ALL": "C", "LANG": "C"}
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert sqlite_tables(database_file) == ["alembic_version"]
+
+
+def test_alembic_runs_from_repository_root(tmp_path: Path) -> None:
+    """Пути в `alembic.ini` отсчитываются от самого файла, а не от текущего каталога."""
+    database_file = tmp_path / "from-root" / "app.db"
+
+    result = run_alembic(
+        sqlite_url(database_file),
+        "-c",
+        str(API_DIR / "alembic.ini"),
+        "upgrade",
+        "head",
+        cwd=REPO_DIR,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert sqlite_tables(database_file) == ["alembic_version"]
+
+
+def test_migrations_create_database_for_owner_only(tmp_path: Path) -> None:
+    """База, созданная миграциями, с самого начала доступна только владельцу
+    (маска процесса в тестах — 022, как в обычной оболочке)."""
+    database_file = tmp_path / "data" / "app.db"
+
+    result = run_alembic(sqlite_url(database_file), "upgrade", "head")
+
+    assert result.returncode == 0, result.stderr
+    assert file_mode(database_file.parent) == PRIVATE_DIRECTORY_MODE
+    assert file_mode(database_file) == 0o600
+
+
+def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """Полный цикл разработчика: модель → автогенерация → применение; затем изменение
+    модели → пакетная миграция (SQLite не умеет менять ограничения через ALTER) →
+    применение и откат. Всё — во временном каталоге и временной базе."""
+    database_file = tmp_path / "db" / "app.db"
+    url = sqlite_url(database_file)
+
+    # 1. Первая миграция по новой модели применима сразу после генерации.
+    write_model(sandbox, PROBE_MODEL_V1)
+    created = run_with_model(sandbox, url, "revision", "--autogenerate", "-m", "create probe")
+    assert created.returncode == 0, created.stderr
+    (first,) = revision_files(sandbox)
+    assert "import sqlalchemy as sa" in first.read_text(encoding="utf-8")
+
+    applied = run_with_model(sandbox, url, "upgrade", "head")
+    assert applied.returncode == 0, applied.stderr
+    assert sqlite_tables(database_file) == ["alembic_version", "probe"]
+    assert table_columns(database_file, "probe") == PROBE_COLUMNS_V1
+    # Имена ограничений — по единому соглашению `Base`: на них ссылаются следующие миграции.
+    assert "CONSTRAINT pk_probe PRIMARY KEY (id)" in table_definition(database_file, "probe")
+
+    # 2. Изменение модели: автогенерация выдаёт пакетную операцию, и она применяется.
+    write_model(sandbox, PROBE_MODEL_V2)
+    altered = run_with_model(sandbox, url, "revision", "--autogenerate", "-m", "alter probe")
+    assert altered.returncode == 0, altered.stderr
+    (second,) = [path for path in revision_files(sandbox) if path != first]
+    second_text = second.read_text(encoding="utf-8")
+    assert "with op.batch_alter_table" in second_text
+    assert "create_unique_constraint" in second_text
+
+    applied = run_with_model(sandbox, url, "upgrade", "head")
+    assert applied.returncode == 0, applied.stderr
+    assert table_columns(database_file, "probe") == [
+        *PROBE_COLUMNS_V1,
+        ("quantity", "INTEGER", 1, "'0'"),
+    ]
+    assert "CONSTRAINT uq_probe_name UNIQUE (name)" in table_definition(database_file, "probe")
+    assert unique_constraint_columns(database_file, "probe") == {"name"}
+    with closing(sqlite3.connect(database_file)) as connection:
+        connection.execute("INSERT INTO probe (name, quantity) VALUES ('a', 1)")
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute("INSERT INTO probe (name, quantity) VALUES ('a', 2)")
+
+    # 3. Сгенерированный откат тоже рабочий: ограничение находится по имени.
+    reverted = run_with_model(sandbox, url, "downgrade", "base")
+    assert reverted.returncode == 0, reverted.stderr
+    assert sqlite_tables(database_file) == ["alembic_version"]
+
+    # 4. Офлайн-режим (--sql, без подключения к базе) остаётся рабочим. Пакетные
+    #    операции в нём требуют `copy_from` — это отдельная документированная
+    #    возможность Alembic, — поэтому SQL генерируется для первой ревизии.
+    first_revision = first.stem.split("_", 1)[0]
+    offline = run_with_model(sandbox, url, "upgrade", first_revision, "--sql")
+    assert offline.returncode == 0, offline.stderr
+    assert "CREATE TABLE probe" in offline.stdout
+
+    # В репозитории не остаётся ни ревизий, ни других артефактов.
+    assert not (ALEMBIC_DIR / "versions").exists()

@@ -1,5 +1,6 @@
 """Фикстуры тестов: база на сессию с применёнными миграциями, приложение и клиент."""
 
+import os
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from fastapi import FastAPI
 from app.core.config import Settings
 from app.main import create_app
 from tests.helpers import (
+    ALEMBIC_DIR,
     BASE_URL,
     DATA_DIR,
     make_test_settings,
@@ -22,27 +24,48 @@ from tests.helpers import (
 
 MakeSettings = Callable[..., Settings]
 
+# Маска типичной оболочки: каталоги 0755, файлы 0644.
+SHELL_UMASK = 0o022
+
+
+@pytest.fixture(autouse=True)
+def shell_umask() -> Iterator[None]:
+    """Каждый тест начинается с «мягкой» маской процесса.
+
+    Запуск приложения меняет маску на 077 (см. `restrict_created_files`); без сброса
+    проверки прав файлов проходили бы сами по себе в зависимости от порядка тестов.
+    """
+    previous = os.umask(SHELL_UMASK)
+    yield
+    os.umask(previous)
+
 
 def snapshot(directory: Path) -> set[tuple[str, int, int]] | None:
-    """Состояние каталога: `None`, если его нет, иначе файлы с временем изменения и размером."""
+    """Состояние каталога без `__pycache__`.
+
+    `None`, если каталога нет, иначе файлы с временем изменения и размером.
+    """
     if not directory.exists():
         return None
     return {
         (str(entry.relative_to(directory)), entry.stat().st_mtime_ns, entry.stat().st_size)
         for entry in sorted(directory.rglob("*"))
-        if entry.is_file()
+        if entry.is_file() and "__pycache__" not in entry.parts
     }
 
 
 @pytest.fixture(scope="session", autouse=True)
-def project_data_directory_stays_untouched() -> Iterator[None]:
-    """Тесты работают только с временными базами и не должны трогать `apps/api/data`."""
-    before = snapshot(DATA_DIR)
+def project_directories_stay_untouched() -> Iterator[None]:
+    """Тесты работают только с временными базами и копиями и не должны трогать
+    `apps/api/data` и `apps/api/alembic` (в частности, не оставлять там ревизий)."""
+    before = {directory: snapshot(directory) for directory in (DATA_DIR, ALEMBIC_DIR)}
     yield
-    assert snapshot(DATA_DIR) == before, (
-        "Тесты изменили каталог apps/api/data: проверьте, что каждая база теста лежит "
-        "во временном каталоге (и что рядом не работает сервер разработки)"
-    )
+    for directory, state in before.items():
+        assert snapshot(directory) == state, (
+            f"Тесты изменили каталог {directory}: проверьте, что каждая база теста и каждая "
+            "сгенерированная ревизия лежат во временном каталоге (и что рядом не работает "
+            "сервер разработки)"
+        )
 
 
 @pytest.fixture(scope="session")
