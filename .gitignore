@@ -24,5 +24,9 @@ apps/api/data/
 node_modules/
 dist/
 
+# Сгенерированный клиент API: производный артефакт контракта, получается только
+# генерацией (`pnpm gen:api`)
+apps/web/src/shared/api/generated/
+
 # macOS
 .DS_Store

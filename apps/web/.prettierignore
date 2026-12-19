@@ -1,0 +1,5 @@
+# Артефакт сборки
+dist
+
+# Сгенерированный клиент: форматирует сам Orval (тем же Prettier)
+src/shared/api/generated

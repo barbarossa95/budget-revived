@@ -14,7 +14,7 @@ Backend-каркас готов: работает `GET /api/health`, а конт
 - Оболочка приложения: antd `ConfigProvider` (локаль `ru_RU`, мобильная тема, безопасные зоны), нижняя навигация «Главная» и «Счета», страница-заглушка «Счета», страница 404, защита от падения, главная страница со состоянием API через сгенерированный хук.
 - Общее правило ошибок: сетевые сбои и ответы 5xx показываются общим сообщением на русском, без технических строк и падений.
 - Инструменты качества `apps/web`: ESLint (flat config, typescript-eslint, react-hooks), Prettier, Vitest + Testing Library + jsdom, `tsc --noEmit`.
-- Корневые скрипты: `pnpm dev` запускает API и веб одновременно (`pnpm dev:api` и `pnpm dev:web` — по отдельности), `pnpm build`, `pnpm check` дополнена проверками фронтенда; проверки API не меняются.
+- Корневые скрипты: раздельный запуск — `pnpm dev:api` и `pnpm dev:web` (совместной команды нет — решение владельца продукта; README описывает запуск в двух терминалах), `pnpm build`, `pnpm check` дополнена проверками фронтенда; проверки API не меняются.
 
 **За рамками изменения.** Аутентификация и Telegram (`telegram-auth-be`/`-fe`), счета (`accounts-be`/`-fe`), приглашения и операции — планируются отдельно. Здесь нет бизнес-экранов, запросов к API кроме проверки здоровья, проработанной темы оформления (только мобильные токены), локалей для дат, PWA/offline, i18n, CI и деплоя.
 
@@ -34,7 +34,7 @@ Backend-каркас готов: работает `GET /api/health`, а конт
 ## Impact
 
 - Новый код: `apps/web` целиком (пакет, конфигурация Vite/TS/ESLint/Prettier/Vitest, `orval.config.ts`, исходники оболочки и тесты).
-- Корень репозитория (граница `apps/web` + корень): `package.json` (`dev` теперь запускает обе части через `concurrently`; прежний `dev` переименован в `dev:api`; новые `dev:web`, `build`, `gen:api`, `lint:web`, `typecheck:web`, `test:web`; расширенная `check`; `engines.node`), `pnpm-workspace.yaml` (разрешение скриптов сборки зависимостей при необходимости), `pnpm-lock.yaml`, `.gitignore` (сгенерированный клиент), `.editorconfig` (отступ 2 для `html`/`css` — согласовано с Prettier), `README.md`.
+- Корень репозитория (граница `apps/web` + корень): `package.json` (`dev` переименован в `dev:api`; новые `dev:web`, `build`, `gen:api`, `lint:web`, `typecheck:web`, `test:web`; расширенная `check`; `engines.node`), `pnpm-workspace.yaml` (разрешение скриптов сборки зависимостей при необходимости), `pnpm-lock.yaml`, `.gitignore` (сгенерированный клиент), `.editorconfig` (отступ 2 для `html`/`css` — согласовано с Prettier), `README.md`.
 - API: контракт `apps/api/openapi.json` и код приложения не затрагиваются. Единственное исключение границы — одна строка в `apps/api/tests/test_scripts.py`: в списке `API_SCRIPTS` `"dev"` заменяется на `"dev:api"` (тест требует, чтобы перечисленные скрипты запускали только uv; тест `check` менять не нужно).
-- Зависимости (все — внутри `apps/web`, кроме `concurrently` в корне): react, react-dom, react-router, @tanstack/react-query, antd, @ant-design/icons; инструменты — vite, @vitejs/plugin-react, typescript, eslint, typescript-eslint, eslint-plugin-react-hooks, prettier, vitest, jsdom, @testing-library/*, orval.
+- Зависимости (все — внутри `apps/web`): react, react-dom, react-router, @tanstack/react-query, antd, @ant-design/icons; инструменты — vite, @vitejs/plugin-react, typescript, eslint, typescript-eslint, eslint-plugin-react-hooks, prettier, vitest, jsdom, @testing-library/*, orval.
 - Требования к окружению: Node 26 (`.nvmrc`), pnpm 10; для генерации клиента Python и запущенный API не нужны.

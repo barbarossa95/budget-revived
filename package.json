@@ -2,13 +2,22 @@
   "name": "budgen-revived",
   "private": true,
   "packageManager": "pnpm@10.34.6",
+  "engines": {
+    "node": "26.x"
+  },
   "scripts": {
-    "dev": "uv run --locked --directory apps/api api-dev",
+    "dev:api": "uv run --locked --directory apps/api api-dev",
+    "dev:web": "pnpm --filter @budgen/web dev",
+    "build": "pnpm --filter @budgen/web build",
+    "gen:api": "pnpm --filter @budgen/web gen:api",
     "test": "uv run --locked --directory apps/api pytest",
     "lint": "uv run --locked --directory apps/api ruff check . && uv run --locked --directory apps/api ruff format --check .",
+    "lint:web": "pnpm --filter @budgen/web lint",
     "typecheck": "uv run --locked --directory apps/api mypy .",
+    "typecheck:web": "pnpm --filter @budgen/web typecheck",
+    "test:web": "pnpm --filter @budgen/web test",
     "openapi:export": "uv run --locked --directory apps/api api-export-openapi",
     "openapi:check": "uv run --locked --directory apps/api api-check-openapi",
-    "check": "pnpm lint && pnpm typecheck && pnpm openapi:check && pnpm test"
+    "check": "pnpm lint && pnpm typecheck && pnpm openapi:check && pnpm test && pnpm lint:web && pnpm typecheck:web && pnpm test:web"
   }
 }

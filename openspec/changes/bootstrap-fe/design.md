@@ -8,7 +8,7 @@
 
 Ограничения, определяющие подход:
 
-- `apps/api/tests/test_scripts.py` проверяет корневой `package.json`: каждый скрипт из списка `API_SCRIPTS` (`dev`, `test`, `lint`, `typecheck`, `openapi:export`, `openapi:check`) состоит только из команд `uv run --locked --directory apps/api …`; `check` — цепочка `&&` из шагов `pnpm <скрипт>`, среди которых обязаны быть `pnpm lint`, `pnpm typecheck`, `pnpm openapi:check`, `pnpm test`. Чтобы `dev` мог запускать обе части, единственное изменение в `apps/api` — замена `"dev"` на `"dev:api"` в `API_SCRIPTS` (одна строка); тест `check` менять не нужно.
+- `apps/api/tests/test_scripts.py` проверяет корневой `package.json`: каждый скрипт из списка `API_SCRIPTS` (`dev`, `test`, `lint`, `typecheck`, `openapi:export`, `openapi:check`) состоит только из команд `uv run --locked --directory apps/api …`; `check` — цепочка `&&` из шагов `pnpm <скрипт>`, среди которых обязаны быть `pnpm lint`, `pnpm typecheck`, `pnpm openapi:check`, `pnpm test`. Прежний корневой `dev` переименовывается в `dev:api`, поэтому единственное изменение в `apps/api` — замена `"dev"` на `"dev:api"` в `API_SCRIPTS` (одна строка); тест `check` менять не нужно.
 - Сгенерированный клиент в git не попадает, но проверки (`tsc`, тесты) его импортируют.
 - Требования — в `specs/api-client-generation/spec.md` и `specs/app-shell/spec.md`.
 
@@ -64,10 +64,9 @@
 | eslint-plugin-react-hooks | 7.1.1 | `configs.flat.recommended` |
 | prettier | 3.10.3 | peer orval `>=3.0.0` |
 | orval | 8.54.0 | только ESM; Node ≥ 22.19 |
-| concurrently | 10.1.0 | корневая dev-зависимость |
 | @types/node | 26.6.12 | для `vite.config.ts`, `orval.config.ts` |
 
-`dependencies` — react, react-dom, react-router, @tanstack/react-query, antd, @ant-design/icons; `devDependencies` — всё остальное из таблицы, кроме `concurrently`, который добавляется в корневой `package.json`.
+`dependencies` — react, react-dom, react-router, @tanstack/react-query, antd, @ant-design/icons; `devDependencies` — всё остальное из таблицы.
 
 TypeScript 6.0 вместо `latest` 7.1.2: typescript-eslint 8.76.0 поддерживает `typescript <6.1.0`, а без него нет линтера типов. 6.0 — переходный релиз с изменёнными умолчаниями, поэтому в `tsconfig.json` всё задаётся явно: `strict`, `types` (в 6.0 по умолчанию `[]`), `target`, `module`, `moduleResolution: bundler` (`baseUrl` устарел — псевдонимы путей не вводятся), `verbatimModuleSyntax`, `noEmit`. Переход на 7.x — отдельное изменение после поддержки typescript-eslint.
 
@@ -98,13 +97,12 @@ apps/web
 
 Альтернативы: три `tsconfig` по шаблону Vite (`tsc -b`) — разделяют окружения браузера и Node, но при `noEmit` дают только лишние файлы; псевдонимы — удобны при глубокой вложенности, которой пока нет.
 
-### 4. Корневые скрипты: `dev` запускает обе части, `dev:api` и `dev:web` — по отдельности
+### 4. Корневые скрипты: `dev:api` и `dev:web` запускают части по отдельности
 
-`pnpm dev` запускает API и веб-приложение одновременно. Прежняя команда API сохраняется под именем `pnpm dev:api`, веб-приложение отдельно запускает `pnpm dev:web`; скрипты `test`, `lint`, `typecheck`, `openapi:export`, `openapi:check` не меняются.
+Совместной команды запуска нет — решение владельца продукта: API и веб-приложение запускаются независимо, каждое в своём терминале (`pnpm dev:api` и `pnpm dev:web`), и README это описывает. Прежняя команда API сохраняется под именем `pnpm dev:api`; скрипты `test`, `lint`, `typecheck`, `openapi:export`, `openapi:check` не меняются.
 
 | Скрипт корня | Значение | Что делает |
 | --- | --- | --- |
-| `dev` | `concurrently -k -n api,web -c blue,magenta "pnpm dev:api" "pnpm dev:web"` | обе части; `-k` завершает вторую при остановке первой |
 | `dev:api` | `uv run --locked --directory apps/api api-dev` | API (прежний `dev`) |
 | `dev:web` | `pnpm --filter @budgen/web dev` | веб-сервер разработки (с регенерацией клиента) |
 | `build` | `pnpm --filter @budgen/web build` | сборка `apps/web/dist` |
@@ -112,9 +110,9 @@ apps/web
 | `lint:web`, `typecheck:web`, `test:web` | `pnpm --filter @budgen/web lint\|typecheck\|test` | проверки фронтенда |
 | `check` | `pnpm lint && pnpm typecheck && pnpm openapi:check && pnpm test && pnpm lint:web && pnpm typecheck:web && pnpm test:web` | существующие шаги без изменений + веб |
 
-Граница изменения — `apps/web` плюс корень; единственное исключение — `apps/api/tests/test_scripts.py`: в списке `API_SCRIPTS` `"dev"` заменяется на `"dev:api"` (одна строка, см. Context). Тест требует, чтобы перечисленные скрипты состояли только из команд uv с `--locked`: `dev` таковым больше не является, `dev:api` — является. Тест `check` не меняется — его шаги `pnpm lint`, `pnpm typecheck`, `pnpm openapi:check`, `pnpm test` остаются на месте.
+Граница изменения — `apps/web` плюс корень; единственное исключение — `apps/api/tests/test_scripts.py`: в списке `API_SCRIPTS` `"dev"` заменяется на `"dev:api"` (одна строка, см. Context). Тест требует, чтобы перечисленные скрипты состояли только из команд uv с `--locked`; `dev:api` соответствует. Тест `check` не меняется — его шаги `pnpm lint`, `pnpm typecheck`, `pnpm openapi:check`, `pnpm test` остаются на месте.
 
-Совместный запуск — через `concurrently`: у API нет `package.json` (он не node-пакет), поэтому `pnpm -r --parallel` его не увидит, а `pnpm run "/^dev:/"` до pnpm 12.2 выполняет подходящие скрипты последовательно (в 10.34.6 — так). `concurrently` даёт префиксы `api`/`web`, цвета и `--kill-others`. Альтернатива «сделать `apps/api` node-пакетом» нарушает границу BE/FE.
+Почему без совместной команды: у API нет `package.json` (он не node-пакет), поэтому `pnpm -r --parallel` его не увидит, а `pnpm run "/^dev:/"` до pnpm 12.2 выполняет подходящие скрипты последовательно (в 10.34.6 — так); совместный запуск потребовал бы `concurrently` в корне и связал бы жизненные циклы частей (остановка одной глушит другую, общий поток логов). Раздельный запуск даёт независимые логи и перезапуски и не добавляет корневых зависимостей — так решил владелец продукта. Альтернатива «сделать `apps/api` node-пакетом» нарушает границу BE/FE.
 
 Скрипты `apps/web`: `dev` = `pnpm gen:api && vite`; `build` = `pnpm gen:api && tsc --noEmit && vite build`; `typecheck` = `pnpm gen:api && tsc --noEmit`; `test` = `pnpm gen:api && vitest run`; `lint` = `eslint . && prettier --check .`; `format` = `prettier --write .`; `gen:api` = `orval`. Отдельного watch-скрипта нет: режим наблюдения запускается как `pnpm --filter @budgen/web exec vitest`. Каждый потребитель клиента сам его генерирует, поэтому команда работает на свежей копии репозитория, а `pnpm check` всегда проверяет свежесгенерированный код; встроенная проверка `orval --outdated` (сравнение сгенерированного с тем, что на диске) не нужна — после регенерации сравнивать не с чем. При установке pnpm 10 блокирует скрипты сборки зависимостей: если вывод `pnpm install` перечисляет игнорируемые скрипты (например, `esbuild`), разрешаются только они через `onlyBuiltDependencies` в `pnpm-workspace.yaml`.
 
@@ -194,7 +192,7 @@ export const customInstance = async <T>(url: string, options: RequestInit = {}):
 
 `vite.config.ts`: `server.port: 5173`, `strictPort: true` (занятый порт — ошибка, а не переход на 5174), `server.proxy['/api'] = { target, changeOrigin: true }`, где `target` — `process.env.API_PROXY_TARGET ?? 'http://127.0.0.1:8000'` (адрес привязки API; `localhost` на macOS может резолвиться в `::1` и давать отказ в соединении; префикс без `VITE_` — значение не попадает в клиентский бандл). Приложение вызывает относительные `/api/...` (пути контракта, `servers` в контракте нет, базовый адрес в orval не задаётся).
 
-Почему прокси, а не прямые вызовы `http://localhost:8000` + CORS (API по умолчанию разрешает `http://localhost:5173`): (1) в эксплуатации приложение и API предположительно на одном источнике за обратным прокси — относительные адреса работают там без конфигурации; (2) ошибка 500 без заголовков CORS выглядит в браузере как сетевой сбой — с прокси разработчик видит настоящий статус и тело; (3) из ежедневной работы исключаются preflight-запросы и настройка CORS. Это отклонение от брифа (§7 исходит из прямых вызовов и CORS по умолчанию) принято по решению оркестратора. Следствие для разработки: остановленный API приходит в браузер как ответ сервера разработки 500 с пустым телом (`Content-Type: text/plain`), а не как сетевая ошибка; он обрабатывается общим правилом ошибок наравне с ответом 500 от самого API. Другой адрес API при необходимости задаётся переменной `API_PROXY_TARGET`; прямые междоменные вызовы не настраиваются.
+Почему прокси, а не прямые вызовы `http://localhost:8000` + CORS (API по умолчанию разрешает `http://localhost:5173`): (1) в эксплуатации приложение и API предположительно на одном источнике за обратным прокси — относительные адреса работают там без конфигурации; (2) ошибка 500 без заголовков CORS выглядит в браузере как сетевой сбой — с прокси разработчик видит настоящий статус и тело; (3) из ежедневной работы исключаются preflight-запросы и настройка CORS. Это отклонение от брифа (§7 исходит из прямых вызовов и CORS по умолчанию) принято по решению оркестратора. Следствие для разработки: остановленный API приходит в браузер как ответ сервера разработки 5xx с пустым телом (Vite 8.4.4 отдаёт 502, `Content-Type: text/plain`), а не как сетевая ошибка; он обрабатывается общим правилом ошибок наравне с ответом 5xx от самого API. Другой адрес API при необходимости задаётся переменной `API_PROXY_TARGET`; прямые междоменные вызовы не настраиваются.
 
 ### 8. Инструменты качества: ESLint, Prettier, Vitest, `tsc`
 

@@ -12,6 +12,10 @@ indent_size = 4
 [*.{js,mjs,cjs,jsx,ts,tsx,json,jsonc,yml,yaml,md}]
 indent_size = 2
 
+# HTML и CSS: отступ 2, как у остального веб-кода (согласовано с Prettier, `tabWidth: 2`)
+[*.{html,css}]
+indent_size = 2
+
 # Два завершающих пробела в Markdown — принудительный перенос строки
 [*.md]
 trim_trailing_whitespace = false

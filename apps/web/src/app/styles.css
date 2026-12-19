@@ -1,0 +1,84 @@
+/*
+ * Оболочка приложения: мобильная вёрстка от 320 px без горизонтальной прокрутки.
+ * Фиксированных ширин больше экрана нет — пункты навигации делят ширину поровну,
+ * длинный текст переносится.
+ */
+
+:root {
+  --app-nav-height: 56px;
+  --app-content-padding: 16px;
+  --app-nav-active-color: #1677ff; /* основной цвет antd по умолчанию */
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+}
+
+.app {
+  box-sizing: border-box;
+  min-height: 100%;
+  /* Контент не уходит под фиксированную навигацию. */
+  padding-bottom: calc(var(--app-nav-height) + env(safe-area-inset-bottom));
+}
+
+.app-header {
+  padding: 12px var(--app-content-padding) 0;
+}
+
+.app-content {
+  padding: var(--app-content-padding);
+  /* Ширина содержимого не превышает экран: длинные строки переносятся. */
+  overflow-wrap: anywhere;
+}
+
+/* Заполнитель под индикатором загрузки: занимает высоту статуса, чтобы страница не прыгала. */
+.app-state-placeholder {
+  min-height: 72px;
+}
+
+/*
+ * Нижняя навигация: фиксирована внизу и учитывает безопасную зону устройства
+ * (вырезы, жесты системы) через `env(safe-area-inset-bottom)`.
+ */
+.app-nav {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 10;
+  min-height: var(--app-nav-height);
+  margin: 0;
+  padding-top: 4px;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid #f0f0f0;
+  background: #fff;
+}
+
+/* Пункт навигации: цель касания не меньше 44×44 px. */
+.app-nav__item {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px;
+  color: rgba(0, 0, 0, 0.65);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app-nav__item--active {
+  color: var(--app-nav-active-color);
+}

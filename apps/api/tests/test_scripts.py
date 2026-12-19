@@ -8,7 +8,7 @@ import pytest
 from tests.helpers import REPO_DIR
 
 PACKAGE_JSON = REPO_DIR / "package.json"
-API_SCRIPTS = ["dev", "test", "lint", "typecheck", "openapi:export", "openapi:check"]
+API_SCRIPTS = ["dev:api", "test", "lint", "typecheck", "openapi:export", "openapi:check"]
 LOCKED_UV_RUN = "uv run --locked --directory apps/api "
 
 
