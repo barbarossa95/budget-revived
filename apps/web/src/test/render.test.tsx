@@ -1,13 +1,16 @@
-import { QueryClient, useQueryClient } from '@tanstack/react-query';
-import { screen } from '@testing-library/react';
+import { QueryClient, focusManager, useQuery, useQueryClient } from '@tanstack/react-query';
+import { screen, waitFor } from '@testing-library/react';
 import { Empty, theme } from 'antd';
 import type { Mock } from 'vitest';
 import { useLocation } from 'react-router';
 
 import { HomePage } from '../pages/HomePage';
+import { getGetMeQueryKey } from '../shared/api/generated';
+import type { UserResponse } from '../shared/api/generated/model';
 import { SERVER_UNREACHABLE_MESSAGE } from '../shared/api/errors';
+import { useAuth } from '../app/auth/AuthProvider';
 import { queryClientConfig } from '../app/queryClient';
-import { createTestQueryClient, renderApp } from './render';
+import { SIGNED_IN_USER, createTestQueryClient, renderApp } from './render';
 
 /** Читает контекст провайдеров: переданный `QueryClient` и токен темы. */
 function ProvidersProbe({ expectedClient }: { expectedClient: unknown }) {
@@ -32,6 +35,18 @@ function Bomb(): never {
   throw new Error('взрыв при рендере');
 }
 
+/** Читает состояние входа: печатает статус и имя пользователя. */
+function AuthStateProbe() {
+  const auth = useAuth();
+  return <output aria-label="Состояние входа">{`${auth.status}:${auth.user?.name ?? '—'}`}</output>;
+}
+
+/** Обычный запрос без особых опций: обновляется при возврате в окно — доказывает, что механизм в тесте работает. */
+function FocusProbe({ queryFn }: { queryFn: () => Promise<string> }) {
+  useQuery({ queryKey: ['focus-probe'], queryFn });
+  return null;
+}
+
 const jsonResponse = (body: unknown, status: number) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -40,6 +55,7 @@ const currentFetch = () => Reflect.get(globalThis, 'fetch') as Mock<typeof fetch
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  focusManager.setFocused(undefined);
 });
 
 describe('помощник renderApp: настоящая цепочка провайдеров приложения', () => {
@@ -122,5 +138,74 @@ describe('помощник renderApp: сеть', () => {
     expect(await screen.findByText('API доступен')).toBeInTheDocument();
     expect(currentFetch()).toBe(ownMock);
     expect(ownMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('помощник renderApp: сессия (signedIn)', () => {
+  const authState = () => screen.getByRole('status', { name: 'Состояние входа' });
+
+  it('без опции сессии нет: anonymous, токена нет, запросов к /api/me нет', () => {
+    renderApp(<AuthStateProbe />);
+
+    expect(authState()).toHaveTextContent('anonymous:—');
+    expect(window.localStorage.getItem('budgen.access_token')).toBeNull();
+    expect(currentFetch()).not.toHaveBeenCalled();
+  });
+
+  it('signedIn: true — синхронно authenticated и имя «Иван Петров», токен в localStorage, сеть не используется — в том числе после возврата в окно', async () => {
+    const focusQuery = vi.fn().mockResolvedValue('ok');
+
+    renderApp(
+      <>
+        <AuthStateProbe />
+        <FocusProbe queryFn={focusQuery} />
+      </>,
+      { signedIn: true },
+    );
+
+    expect(authState()).toHaveTextContent('authenticated:Иван Петров');
+    expect(window.localStorage.getItem('budgen.access_token')).toEqual(expect.any(String));
+    await waitFor(() => expect(focusQuery).toHaveBeenCalledTimes(1));
+    expect(currentFetch()).not.toHaveBeenCalled();
+
+    // Пользователь ушёл из приложения и вернулся: обычный запрос обновляется…
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await waitFor(() => expect(focusQuery).toHaveBeenCalledTimes(2));
+    // …а проверка сессии — нет: сессия создана без сети.
+    expect(authState()).toHaveTextContent('authenticated:Иван Петров');
+    expect(currentFetch()).not.toHaveBeenCalled();
+  });
+
+  it('signedIn: объект пользователя — показано имя этого пользователя', () => {
+    const pyotr: UserResponse = {
+      id: '2f1d0c3b-7a4e-4b5c-8d6e-9f0a1b2c3d4e',
+      name: 'Пётр',
+      telegram_id: 43,
+    };
+
+    renderApp(<AuthStateProbe />, { signedIn: pyotr });
+
+    expect(authState()).toHaveTextContent('authenticated:Пётр');
+    expect(currentFetch()).not.toHaveBeenCalled();
+  });
+
+  it('сессия создана без сети: ответ /api/me лежит в кэше и помечен свежим, прочие умолчания клиента не изменились', () => {
+    const { queryClient } = renderApp(<AuthStateProbe />, { signedIn: true });
+
+    expect(queryClient.getQueryState(getGetMeQueryKey())).toMatchObject({
+      status: 'success',
+      fetchStatus: 'idle',
+      data: { data: SIGNED_IN_USER, status: 200 },
+    });
+    expect(queryClient.getQueryDefaults(getGetMeQueryKey())).toMatchObject({
+      staleTime: Infinity,
+      refetchOnMount: false,
+      refetchOnWindowFocus: false,
+    });
+    expect(queryClient.getDefaultOptions().queries).toEqual({
+      ...queryClientConfig.defaultOptions?.queries,
+      retry: false,
+    });
   });
 });

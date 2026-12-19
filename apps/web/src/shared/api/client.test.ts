@@ -1,7 +1,40 @@
-import { getGetHealthQueryKey, getGetHealthUrl, getHealth, useGetHealth } from './generated';
-import type { HealthResponse } from './generated/model';
+import {
+  getGetHealthQueryKey,
+  getGetHealthUrl,
+  getGetMeQueryKey,
+  getGetMeUrl,
+  getHealth,
+  getMe,
+  getPostAuthDevUrl,
+  getPostAuthTelegramUrl,
+  postAuthDev,
+  postAuthTelegram,
+  useGetHealth,
+  useGetMe,
+  usePostAuthDev,
+  usePostAuthTelegram,
+} from './generated';
+import type { HealthResponse, TokenResponse, UserResponse } from './generated/model';
 
 const healthy: HealthResponse = { status: 'ok', database: 'ok' };
+
+const user: UserResponse = {
+  id: '5b0c1c8e-6b1e-4a3a-9f6a-2a6a0c9f7c1a',
+  name: 'Тест',
+  telegram_id: 42,
+};
+const token: TokenResponse = {
+  access_token: 't1',
+  expires_in: 604800,
+  token_type: 'Bearer',
+  user,
+};
+
+const jsonResponse = (body: unknown, status: number) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
 
 const stubFetch = () => {
   const fetchMock = vi.fn<typeof fetch>();
@@ -56,5 +89,61 @@ describe('сгенерированный клиент', () => {
     const error: unknown = await getHealth().catch((reason: unknown) => reason);
 
     expect(error).toMatchObject({ name: 'ApiError', kind: 'http', status: 503 });
+  });
+});
+
+describe('сгенерированный клиент: операции входа и текущего пользователя', () => {
+  it('хуки операций — функции', () => {
+    expect(typeof usePostAuthTelegram).toBe('function');
+    expect(typeof usePostAuthDev).toBe('function');
+    expect(typeof useGetMe).toBe('function');
+  });
+
+  it('адреса — относительные пути контракта, ключ запроса текущего пользователя — /api/me', () => {
+    expect(getPostAuthTelegramUrl()).toBe('/api/auth/telegram');
+    expect(getPostAuthDevUrl()).toBe('/api/auth/dev');
+    expect(getGetMeUrl()).toBe('/api/me');
+    expect(getGetMeQueryKey()).toEqual(['/api/me']);
+  });
+
+  it('postAuthTelegram отправляет POST /api/auth/telegram с JSON-телом {init_data}', async () => {
+    const fetchMock = stubFetch().mockResolvedValue(jsonResponse(token, 200));
+
+    const result = await postAuthTelegram({ init_data: 'a=b' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe('/api/auth/telegram');
+    expect(init?.method).toBe('POST');
+    expect(new Headers(init?.headers).get('content-type')).toBe('application/json');
+    expect(init?.body).toBe(JSON.stringify({ init_data: 'a=b' }));
+    expect(result.data).toEqual<TokenResponse>(token);
+    expect(result.status).toBe(200);
+  });
+
+  it('postAuthDev отправляет POST /api/auth/dev с телом {telegram_id, name}', async () => {
+    const fetchMock = stubFetch().mockResolvedValue(jsonResponse(token, 200));
+
+    await postAuthDev({ telegram_id: 42, name: 'Тест' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe('/api/auth/dev');
+    expect(init?.method).toBe('POST');
+    expect(new Headers(init?.headers).get('content-type')).toBe('application/json');
+    expect(init?.body).toBe(JSON.stringify({ telegram_id: 42, name: 'Тест' }));
+  });
+
+  it('getMe выполняет GET /api/me и возвращает пользователя из тела ответа', async () => {
+    const fetchMock = stubFetch().mockResolvedValue(jsonResponse(user, 200));
+
+    const result = await getMe();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe('/api/me');
+    expect(init?.method).toBe('GET');
+    expect(result.data).toEqual<UserResponse>(user);
+    expect(result.status).toBe(200);
   });
 });

@@ -26,6 +26,8 @@ const NETWORK_ACCESS: Record<string, string> = {
 
 const MUTATOR = 'src/shared/api/mutator.ts';
 const PAGE = 'src/pages/Example.tsx';
+const BRIDGE = 'src/shared/telegram/telegramBridge.ts';
+const AUTH_PROVIDER = 'src/app/auth/AuthProvider.tsx';
 
 describe.each(Object.entries(NETWORK_ACCESS))(
   'Линтер: обращение к сети в форме «%s»',
@@ -73,6 +75,70 @@ describe('Линтер: границы исключения', () => {
     const { errorCount, messages } = await lint(
       "export const load = () => fetch('/api/health');",
       'src/shared/api/generated/default/default.ts',
+    );
+
+    expect(errorCount).toBe(0);
+    expect(messages.some(({ ruleId }) => ruleId?.startsWith('no-restricted'))).toBe(false);
+  });
+});
+
+// Импорты пакетов SDK Telegram (в том числе тот, от которого зависит сам SDK).
+const TELEGRAM_SDK_IMPORTS: Record<string, string> = {
+  '@telegram-apps/sdk':
+    "import { isTMA } from '@telegram-apps/sdk';\nexport const inTelegram = isTMA;",
+  '@telegram-apps/bridge':
+    "import { postEvent } from '@telegram-apps/bridge';\nexport const ready = () => postEvent('web_app_ready');",
+};
+
+describe.each(Object.entries(TELEGRAM_SDK_IMPORTS))(
+  'Линтер: импорт пакета «%s»',
+  (_package, code) => {
+    it.each([PAGE, AUTH_PROVIDER])(
+      'в %s — ошибка с подсказкой о единственном модуле моста',
+      async (file) => {
+        const { messages, errorCount } = await lint(code, file);
+
+        expect(errorCount).toBe(1);
+        expect(messages[0]?.ruleId).toBe('no-restricted-imports');
+        expect(messages[0]?.message).toContain('src/shared/telegram/telegramBridge.ts');
+      },
+    );
+
+    it('в src/shared/telegram/telegramBridge.ts — разрешено, замечаний нет', async () => {
+      const { messages, errorCount, warningCount } = await lint(code, BRIDGE);
+
+      expect(messages).toEqual([]);
+      expect(errorCount).toBe(0);
+      expect(warningCount).toBe(0);
+    });
+  },
+);
+
+describe('Линтер: граница исключения для моста Telegram', () => {
+  it('Исключение действует только для самого модуля моста, не для соседних файлов', async () => {
+    const { errorCount, messages } = await lint(
+      "import { isTMA } from '@telegram-apps/sdk';\nexport const inTelegram = isTMA;",
+      'src/shared/telegram/telegramBridge.test.ts',
+    );
+
+    expect(errorCount).toBe(1);
+    expect(messages[0]?.ruleId).toBe('no-restricted-imports');
+  });
+
+  it('Импорт типов из SDK вне моста тоже запрещён', async () => {
+    const { errorCount, messages } = await lint(
+      "import type { LaunchParams } from '@telegram-apps/sdk';\nexport type Params = LaunchParams;",
+      PAGE,
+    );
+
+    expect(errorCount).toBe(1);
+    expect(messages[0]?.ruleId).toBe('no-restricted-imports');
+  });
+
+  it('Подмена пакета в тесте (vi.mock) — не импорт и правилу не подчиняется', async () => {
+    const { errorCount, messages } = await lint(
+      "vi.mock('@telegram-apps/sdk', () => ({ isTMA: vi.fn() }));",
+      'src/shared/telegram/telegramBridge.test.ts',
     );
 
     expect(errorCount).toBe(0);

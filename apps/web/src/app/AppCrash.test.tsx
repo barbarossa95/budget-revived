@@ -31,7 +31,7 @@ const renderAppWithHistory = (path: string) =>
       <App />
       <HistoryProbe />
     </>,
-    { initialEntries: [path] },
+    { initialEntries: [path], signedIn: true },
   );
 
 const address = () => screen.getByRole('status', { name: 'Текущий адрес' });

@@ -1,6 +1,16 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, vi } from 'vitest';
 
+// Мост Telegram заменён заглушкой по умолчанию: настоящий SDK в тесты не грузится, а среда
+// каждого теста — обычный браузер без данных входа. Поведение самого моста проверяет только
+// `shared/telegram/telegramBridge.test.ts` (там заглушка снята, а пакет SDK подменён).
+// Тесту, которому нужен Telegram, достаточно переопределить заглушку:
+// `vi.mocked(getTelegramInitData).mockReturnValue(…)`.
+vi.mock('../shared/telegram/telegramBridge', () => ({
+  getTelegramInitData: vi.fn((): string | null => null),
+  initTelegramBridge: vi.fn(),
+}));
+
 // Заглушки глобальных объектов, поставленные тестами и помощником `renderApp`,
 // снимаются после каждого теста — в том числе в окружении `node`.
 afterEach(() => {
@@ -10,6 +20,12 @@ afterEach(() => {
 // Файл выполняется перед каждым тестом, в том числе в окружении `node`
 // (`// @vitest-environment node`), где `window` нет, — заглушки ставятся только в DOM.
 if (typeof window !== 'undefined') {
+  // Токен доступа хранится в `localStorage`: значение, оставшееся от прошлого теста,
+  // не должно переходить в следующий.
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
   // antd подписывается на медиазапросы (адаптивная сетка), а jsdom не реализует
   // `window.matchMedia` — компоненты без заглушки падают при первом рендере.
   Object.defineProperty(window, 'matchMedia', {

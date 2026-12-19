@@ -55,6 +55,16 @@ describe('общее правило ошибок', () => {
     expect(getErrorMessage(new ApiError('http', 500))).toBe(SERVER_UNREACHABLE_MESSAGE);
   });
 
+  it('Истёкшее время ожидания ответа: то же общее сообщение, без технических строк', () => {
+    const error = new ApiError('network', null, undefined, {
+      cause: new DOMException('Время ожидания ответа истекло', 'TimeoutError'),
+      timedOut: true,
+    });
+
+    expect(getErrorMessage(error)).toBe(SERVER_UNREACHABLE_MESSAGE);
+    expectNoTechnicalStrings(getErrorMessage(error));
+  });
+
   it('Плохой шлюз: 502 с HTML — общее сообщение без фрагментов HTML', () => {
     const error = new ApiError('http', 502, html);
 

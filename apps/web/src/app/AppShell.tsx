@@ -1,9 +1,10 @@
-import { HomeOutlined, WalletOutlined } from '@ant-design/icons';
-import { Flex, theme } from 'antd';
+import { HomeOutlined, LogoutOutlined, WalletOutlined } from '@ant-design/icons';
+import { Button, Flex, theme } from 'antd';
 import type { CSSProperties, ReactNode } from 'react';
 import { NavLink, Outlet } from 'react-router';
 
 import { RouteErrorBoundary } from './RouteErrorBoundary';
+import { useAuth } from './auth/AuthProvider';
 import './styles.css';
 
 const NAV_ITEMS: ReadonlyArray<{ to: string; label: string; icon: ReactNode }> = [
@@ -12,20 +13,36 @@ const NAV_ITEMS: ReadonlyArray<{ to: string; label: string; icon: ReactNode }> =
 ];
 
 /**
- * Каркас всех страниц: название приложения, содержание раздела и нижняя навигация.
+ * Каркас всех страниц вошедшего пользователя: шапка с названием приложения, именем
+ * пользователя и действием «Выйти», содержание раздела и нижняя навигация.
  *
  * Содержание обёрнуто границей ошибок: упавший раздел заменяется запасной страницей
  * внутри `<main>`, а шапка и навигация остаются на месте — переход в другой раздел
  * сбрасывает границу. Активный пункт навигации окрашен в `colorPrimary` темы antd
  * (передаётся в CSS переменной `--app-nav-active-color`, см. `styles.css`).
+ *
+ * Имя пользователя — обычный текст, не заголовок (единственный `h1` — заголовок страницы).
+ * Подтверждения выхода нет: это прототип, а обратный вход требует одного нажатия.
  */
 export function AppShell() {
   const { token } = theme.useToken();
+  const { user, logout } = useAuth();
 
   return (
     <div className="app" style={{ '--app-nav-active-color': token.colorPrimary } as CSSProperties}>
       <header className="app-header">
         <span className="app-brand">Budgen Revived</span>
+        {user !== null && (
+          <div className="app-header__session">
+            {/* Длинное имя обрезается многоточием; полное имя — в title. */}
+            <span className="app-user" title={user.name}>
+              {user.name}
+            </span>
+            <Button type="text" icon={<LogoutOutlined aria-hidden />} onClick={logout}>
+              Выйти
+            </Button>
+          </div>
+        )}
       </header>
       <main className="app-content">
         <RouteErrorBoundary>

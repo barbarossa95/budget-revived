@@ -20,13 +20,14 @@ function LocationProbe() {
   return <output aria-label="Текущий адрес">{location.pathname}</output>;
 }
 
+// Сессия создаётся без сети: защита маршрутов открывает оболочку вошедшему пользователю.
 const renderRoutes = (path: string) =>
   renderApp(
     <>
       <App />
       <LocationProbe />
     </>,
-    { initialEntries: [path] },
+    { initialEntries: [path], signedIn: true },
   );
 
 const renderAccountsWithoutNetwork = () => {
@@ -49,7 +50,7 @@ describe('Интерфейс на русском языке', () => {
 
     expect(html).toMatch(/<html\s+lang="ru"\s*>/);
 
-    renderApp(<App />);
+    renderApp(<App />, { signedIn: true });
 
     expect(navLink('Главная')).toBeInTheDocument();
     expect(navLink('Счета')).toBeInTheDocument();
@@ -176,13 +177,17 @@ describe('Страница 404', () => {
     expect(navLink('Главная')).not.toHaveAttribute('aria-current');
   });
 
-  it('Иллюстрация не читается по-английски: встроенная картинка antd «404» с заголовком «No Found» заменена', () => {
+  it('Открыт несуществующий адрес: страница ошибки показана на русском языке — встроенная картинка antd «404» с заголовком «No Found» заменена', () => {
     const { container } = renderRoutes('/unknown');
 
     expect(container.querySelector('.ant-result-image')).toBeNull();
     expect(container.querySelector('svg title')).toBeNull();
     expect(screen.queryByRole('img', { name: /no found|file-search/i })).not.toBeInTheDocument();
     expect(englishAssistiveText(container)).toEqual([]);
+    // Видимый текст страницы ошибки — русский: латиницы (в том числе «Not Found») нет.
+    expect(screen.getAllByText('Страница не найдена')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'На главную' })).toBeInTheDocument();
+    expect(screen.getByRole('main').textContent ?? '').not.toMatch(/[A-Za-z]/);
   });
 
   it('Возврат на главную: адрес / и показана главная страница', async () => {
@@ -199,7 +204,7 @@ describe('Страница 404', () => {
 
 describe('Навигация рассчитана на касание и безопасные зоны', () => {
   it('Размер пунктов навигации: каждый пункт имеет класс app-nav__item, который задаёт не менее 44×44 px', () => {
-    renderApp(<App />);
+    renderApp(<App />, { signedIn: true });
 
     const items = screen.getAllByRole('link').filter((link) => link.closest('nav') !== null);
     expect(items).toHaveLength(2);
@@ -244,7 +249,7 @@ describe('Навигация рассчитана на касание и без�
   });
 
   it('Цвет активного пункта берётся из темы antd, а не задан в CSS вручную', () => {
-    const { container } = renderApp(<App />);
+    const { container } = renderApp(<App />, { signedIn: true });
 
     // В стилях — переменная, а не цвет из токена antd, продублированный руками.
     const activeRule = cssRule(shellCss(), '.app-nav__item--active');
@@ -258,7 +263,13 @@ describe('Навигация рассчитана на касание и без�
     });
   });
 
-  it('В стилях нет фиксированных ширин больше экрана: ширины в px не превышают 320', () => {
+  it('Узкий экран: вошедшим при 360 px горизонтальной прокрутки нет — в стилях нет фиксированных ширин больше экрана (ширины в px не превышают 320)', () => {
+    renderRoutes('/');
+
+    // Оба пункта навигации на экране; сами размеры и отсутствие прокрутки подтверждаются чтением CSS.
+    expect(navLink('Главная')).toBeInTheDocument();
+    expect(navLink('Счета')).toBeInTheDocument();
+
     const css = shellCss();
     // "нет фиксированных ширин больше экрана" — свойство подтверждается только чтением CSS
     const fixedWidths = [...css.matchAll(/(?:^|[^-])width:\s*(\d+(?:\.\d+)?)px/g)].map((m) =>
@@ -269,5 +280,42 @@ describe('Навигация рассчитана на касание и без�
     expect(fixedWidths.every((width) => width <= 320)).toBe(true);
     // Ширин относительно окна больше 100% тоже нет.
     expect(css).not.toMatch(/width:\s*(?:1\d\d|\d{3,})(?:\.\d+)?vw/);
+  });
+});
+
+describe('Пользователь и выход в оболочке', () => {
+  const banner = () => screen.getByRole('banner');
+
+  it('Имя в шапке: «Budgen Revived» и «Иван Петров»; заголовков в шапке нет', () => {
+    renderRoutes('/');
+
+    expect(banner()).toHaveTextContent('Budgen Revived');
+    const name = within(banner()).getByText('Иван Петров');
+    // Полное имя — в атрибуте title: длинное имя обрезается многоточием.
+    expect(name).toHaveClass('app-user');
+    expect(name).toHaveAttribute('title', 'Иван Петров');
+    expect(within(banner()).queryAllByRole('heading')).toHaveLength(0);
+  });
+
+  it('«Выйти» — кнопка с таким доступным именем; текст для вспомогательных технологий — русский', () => {
+    const { container } = renderRoutes('/');
+
+    expect(within(banner()).getByRole('button', { name: 'Выйти' })).toBeInTheDocument();
+    expect(within(banner()).getByRole('button', { name: 'Выйти' })).toHaveTextContent('Выйти');
+    expect(englishAssistiveText(container)).toEqual([]);
+  });
+
+  it('Стили шапки: строка (display: flex), имя пользователя обрезается многоточием и не шире экрана', () => {
+    const css = shellCss();
+
+    expect(cssRule(css, '.app-header')).toMatch(/display:\s*flex/);
+    const userRule = cssRule(css, '.app-user');
+    expect(userRule).toMatch(/min-width:\s*0/);
+    expect(userRule).toMatch(/text-overflow:\s*ellipsis/);
+    // Новых фиксированных ширин больше экрана нет (та же проверка, что и для узкого экрана).
+    const fixedWidths = [...css.matchAll(/(?:^|[^-])width:\s*(\d+(?:\.\d+)?)px/g)].map((match) =>
+      Number(match[1]),
+    );
+    expect(fixedWidths.every((width) => width <= 320)).toBe(true);
   });
 });

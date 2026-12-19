@@ -87,6 +87,106 @@ describe('Сгенерированный клиент не хранится в �
   );
 });
 
+describe('Настройки веб-клиента', () => {
+  it('Шаблон apps/web/.env.example отслеживается git, а локальные файлы настроек игнорируются', () => {
+    expect(isIgnored('apps/web/.env.example')).toBe(false);
+    expect(isIgnored('apps/web/.env')).toBe(true);
+    expect(isIgnored('apps/web/.env.local')).toBe(true);
+  });
+
+  it('Шаблон содержит флаг формы входа для разработки и предупреждение не включать её вне локальной разработки', () => {
+    const example = readFileSync(path.join(webRoot, '.env.example'), 'utf8');
+
+    expect(example).toContain('VITE_DEV_AUTH_ENABLED=false');
+    expect(example).toContain('VITE_');
+    // Формулировка предупреждения переносится по строкам файла с комментарием в каждой.
+    const text = example.replace(/^# ?/gm, '').replace(/\s+/g, ' ');
+    expect(text).toMatch(/не включайте форму вне локальной разработки/);
+  });
+});
+
+describe('README описывает вход в веб-клиент', () => {
+  const readme = readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+
+  /** Подраздел о входе в веб-клиент — от его заголовка до следующего заголовка того же или более высокого уровня. */
+  const webLoginSection = (): string => {
+    const start = readme.search(/^#{2,4} .*Вход в веб-клиенте\s*$/m);
+    expect(start, 'в README нет заголовка о входе в веб-клиенте').toBeGreaterThanOrEqual(0);
+    const level = readme.slice(start).match(/^#+/)![0].length;
+    const rest = readme.slice(readme.indexOf('\n', start) + 1);
+    const next = rest.search(new RegExp(`^#{1,${level}} `, 'm'));
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+
+  it('Есть подраздел о входе в веб-клиенте с обоими флагами и запуском веб-клиента с флагом разработки', () => {
+    const section = webLoginSection();
+
+    expect(section).toContain('VITE_DEV_AUTH_ENABLED');
+    expect(section).toContain('DEV_AUTH_ENABLED');
+    expect(section).toMatch(/VITE_DEV_AUTH_ENABLED=true pnpm dev:web/);
+    // Флаги обеих сторон названы в одном разделе.
+    expect(section).toMatch(/APP_ENV=dev/);
+  });
+
+  it('Экран без Telegram, выход, хранилище токена и предельное время ожидания описаны', () => {
+    const section = webLoginSection();
+
+    expect(section).toContain('Откройте приложение в Telegram');
+    expect(section).toContain('Выйти');
+    expect(section).toContain('budgen.access_token');
+    expect(section).toContain('JWT_EXPIRES_SECONDS');
+    expect(section).toContain('localStorage');
+    expect(section).toMatch(/25 секунд/);
+    expect(section).toContain('/api/auth/telegram');
+    expect(section).toContain('/api/auth/dev');
+    // Запуск в обычном браузере: тот же экран описан и в разделе «Запуск».
+    expect(readme).toMatch(/Откройте приложение в Telegram/);
+  });
+
+  it.each([
+    ['токен доступен любому скрипту страницы', 'доступен любому скрипту страницы'],
+    ['выход действует только локально', 'действует только локально'],
+    ['токен не записывается в журнал', 'не записывается в журнал'],
+  ])('Ограничение безопасности токена: %s', (_name, phrase) => {
+    expect(webLoginSection()).toContain(phrase);
+  });
+
+  it('Каждая команда `pnpm <скрипт>`, названная в подразделе, объявлена в корневом package.json', () => {
+    const scripts = readScripts('package.json');
+    const mentioned = new Set(
+      [...webLoginSection().matchAll(/pnpm ([a-z][\w:-]*)/g)].map((match) => match[1]!),
+    );
+
+    expect([...mentioned]).toEqual(expect.arrayContaining(['dev:web']));
+    for (const name of mentioned) {
+      expect(scripts[name], `скрипт ${name}`).toBeDefined();
+    }
+  });
+
+  it('Единственная переменная apps/web/.env.example описана в README', () => {
+    const example = readFileSync(path.join(webRoot, '.env.example'), 'utf8');
+    const variables = [...example.matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map((match) => match[1]!);
+
+    expect(variables.length).toBeGreaterThan(0);
+    for (const variable of variables) {
+      expect(readme).toContain(variable);
+      expect(readme).toContain('apps/web/.env.example');
+    }
+  });
+
+  it('В структуре apps/web названы хранилище токена, мост Telegram и вход', () => {
+    // Блок структуры — от открывающего ``` перед «apps/web» до закрывающего ```.
+    const fence = '```';
+    const start = readme.indexOf(`${fence}\napps/web\n`);
+    expect(start, 'в README нет блока структуры apps/web').toBeGreaterThanOrEqual(0);
+    const webTree = readme.slice(start + fence.length, readme.indexOf(fence, start + fence.length));
+
+    expect(webTree).toMatch(/auth\/\s+# хранилище токена/);
+    expect(webTree).toMatch(/telegram\/\s+# мост Telegram/);
+    expect(webTree).toMatch(/auth\/\s+# вход/);
+  });
+});
+
 describe('Корневые скрипты', () => {
   const scripts = readScripts('package.json');
 
