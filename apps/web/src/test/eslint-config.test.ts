@@ -1,0 +1,81 @@
+// @vitest-environment node
+import { ESLint } from 'eslint';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// Корень `apps/web`: конфигурация — `eslint.config.js`, правила действуют на пути внутри пакета.
+const webRoot = fileURLToPath(new URL('../../', import.meta.url));
+const eslint = new ESLint({ cwd: webRoot });
+
+// Линтер проверяет текст как файл по заданному пути (файл на диске не нужен) —
+// с теми же правилами, что и команда `pnpm lint:web`.
+const lint = async (code: string, file: string) => {
+  const results = await eslint.lintText(code, { filePath: path.join(webRoot, file) });
+  return results[0]!;
+};
+
+// Формы обращения к сети браузера вне сгенерированного клиента.
+const NETWORK_ACCESS: Record<string, string> = {
+  'fetch(...)': "export const load = () => fetch('/api/health');",
+  'self.fetch(...)': "export const load = () => self.fetch('/api/health');",
+  'globalThis.fetch(...)': "export const load = () => globalThis.fetch('/api/health');",
+  'window.fetch(...)': "export const load = () => window.fetch('/api/health');",
+  "window['fetch'](...)": "export const load = () => window['fetch']('/api/health');",
+  'присваивание без вызова': 'export const load = fetch;',
+};
+
+const MUTATOR = 'src/shared/api/mutator.ts';
+const PAGE = 'src/pages/Example.tsx';
+
+describe.each(Object.entries(NETWORK_ACCESS))(
+  'Линтер: обращение к сети в форме «%s»',
+  (_form, code) => {
+    it('вне mutator.ts — ошибка с подсказкой о единственной точке отправки', async () => {
+      const { messages, errorCount } = await lint(code, PAGE);
+
+      expect(errorCount).toBe(1);
+      expect(messages[0]?.ruleId).toMatch(/^no-restricted-(globals|syntax)$/);
+      expect(messages[0]?.message).toContain('src/shared/api/mutator.ts');
+    });
+
+    it('в src/shared/api/mutator.ts — разрешено, замечаний нет', async () => {
+      const { messages, errorCount, warningCount } = await lint(code, MUTATOR);
+
+      expect(messages).toEqual([]);
+      expect(errorCount).toBe(0);
+      expect(warningCount).toBe(0);
+    });
+  },
+);
+
+describe('Линтер: границы исключения', () => {
+  it('Исключение действует только для самого mutator.ts, не для соседних файлов', async () => {
+    const { errorCount } = await lint(
+      "export const load = () => fetch('/api/health');",
+      'src/shared/api/mutator.test.ts',
+    );
+
+    expect(errorCount).toBe(1);
+  });
+
+  it('Код без обращения к сети проходит без замечаний', async () => {
+    const { messages, errorCount, warningCount } = await lint(
+      "export const healthUrl = '/api/health';",
+      PAGE,
+    );
+
+    expect(messages).toEqual([]);
+    expect(errorCount).toBe(0);
+    expect(warningCount).toBe(0);
+  });
+
+  it('Сгенерированный клиент линтером не проверяется', async () => {
+    const { errorCount, messages } = await lint(
+      "export const load = () => fetch('/api/health');",
+      'src/shared/api/generated/default/default.ts',
+    );
+
+    expect(errorCount).toBe(0);
+    expect(messages.some(({ ruleId }) => ruleId?.startsWith('no-restricted'))).toBe(false);
+  });
+});

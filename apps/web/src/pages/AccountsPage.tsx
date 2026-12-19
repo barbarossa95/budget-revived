@@ -1,12 +1,12 @@
 import { Typography } from 'antd';
 
+import { PageTitle } from '../app/PageTitle';
+
 /** Заглушка: список счетов появится в изменении `accounts-fe`. К API не обращается. */
 export function AccountsPage() {
   return (
     <section aria-labelledby="accounts-title">
-      <Typography.Title level={4} id="accounts-title">
-        Счета
-      </Typography.Title>
+      <PageTitle id="accounts-title">Счета</PageTitle>
       <Typography.Paragraph>Здесь будет список счетов.</Typography.Paragraph>
     </section>
   );

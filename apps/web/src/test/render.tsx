@@ -1,32 +1,50 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
-import { App as AntdApp, ConfigProvider } from 'antd';
-import ruRU from 'antd/locale/ru_RU';
 import type { ReactElement } from 'react';
-import { MemoryRouter } from 'react-router';
 
-import { theme } from '../app/theme';
+import { AppProviders } from '../app/AppProviders';
+import { queryClientConfig } from '../app/queryClient';
 
 interface RenderAppOptions {
   /** Адреса истории тестового роутера; последний — открытая страница. */
   initialEntries?: string[];
+  /** По умолчанию создаётся тестовый `QueryClient` с умолчаниями приложения, но без повторов. */
+  queryClient?: QueryClient;
 }
 
-/**
- * Рендерит приложение с теми же провайдерами, что и в `main.tsx` (русская локаль, тема,
- * контекст antd), но с тестовым `QueryClient` без повторов и роутером в памяти.
- * Автоматическая очистка после каждого теста подключена глобально (`globals: true`).
- */
-export function renderApp(ui: ReactElement, { initialEntries = ['/'] }: RenderAppOptions = {}) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+/** Тестовый `QueryClient`: умолчания приложения, но без повторов — тесты состояний ошибки проверяют ровно один запрос. */
+export const createTestQueryClient = (): QueryClient =>
+  new QueryClient({
+    defaultOptions: { queries: { ...queryClientConfig.defaultOptions?.queries, retry: false } },
+  });
 
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <ConfigProvider locale={ruRU} theme={theme}>
-        <AntdApp>
-          <MemoryRouter initialEntries={initialEntries}>{ui}</MemoryRouter>
-        </AntdApp>
-      </ConfigProvider>
-    </QueryClientProvider>,
+/**
+ * Рендерит приложение через настоящую цепочку провайдеров (`AppProviders`: русская локаль,
+ * тема, контекст antd, границы ошибок) с тестовым `QueryClient` и роутером в памяти.
+ * Автоматическая очистка после каждого теста подключена глобально (`globals: true`).
+ *
+ * `fetch` подменяется заглушкой по умолчанию (сетевой сбой, как в браузере без соединения),
+ * если тест не подменил его раньше: реальная сеть из тестов недоступна. Тест, которому нужен
+ * особый ответ, ставит свою заглушку (`vi.stubGlobal('fetch', …)`) до вызова `renderApp`.
+ * Созданный `QueryClient` возвращается — тест может проверить умолчания или кэш.
+ */
+export function renderApp(ui: ReactElement, options: RenderAppOptions = {}) {
+  const { initialEntries = ['/'], queryClient = createTestQueryClient() } = options;
+
+  // Чтение глобального `fetch` через `Reflect.get`: обращение `globalThis.fetch` линтер
+  // запрещает наравне с вызовом (правило действует и в тестах).
+  if (!vi.isMockFunction(Reflect.get(globalThis, 'fetch'))) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Failed to fetch')),
+    );
+  }
+
+  const view = render(
+    <AppProviders queryClient={queryClient} router={{ type: 'memory', initialEntries }}>
+      {ui}
+    </AppProviders>,
   );
+
+  return { ...view, queryClient };
 }

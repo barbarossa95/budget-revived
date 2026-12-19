@@ -1,8 +1,9 @@
 import { HomeOutlined, WalletOutlined } from '@ant-design/icons';
-import { Flex, Typography } from 'antd';
-import type { ReactNode } from 'react';
+import { Flex, theme } from 'antd';
+import type { CSSProperties, ReactNode } from 'react';
 import { NavLink, Outlet } from 'react-router';
 
+import { RouteErrorBoundary } from './RouteErrorBoundary';
 import './styles.css';
 
 const NAV_ITEMS: ReadonlyArray<{ to: string; label: string; icon: ReactNode }> = [
@@ -10,17 +11,26 @@ const NAV_ITEMS: ReadonlyArray<{ to: string; label: string; icon: ReactNode }> =
   { to: '/accounts', label: 'Счета', icon: <WalletOutlined aria-hidden /> },
 ];
 
-/** Каркас всех страниц: заголовок приложения, содержание раздела и нижняя навигация. */
+/**
+ * Каркас всех страниц: название приложения, содержание раздела и нижняя навигация.
+ *
+ * Содержание обёрнуто границей ошибок: упавший раздел заменяется запасной страницей
+ * внутри `<main>`, а шапка и навигация остаются на месте — переход в другой раздел
+ * сбрасывает границу. Активный пункт навигации окрашен в `colorPrimary` темы antd
+ * (передаётся в CSS переменной `--app-nav-active-color`, см. `styles.css`).
+ */
 export function AppShell() {
+  const { token } = theme.useToken();
+
   return (
-    <div className="app">
+    <div className="app" style={{ '--app-nav-active-color': token.colorPrimary } as CSSProperties}>
       <header className="app-header">
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          Budgen Revived
-        </Typography.Title>
+        <span className="app-brand">Budgen Revived</span>
       </header>
       <main className="app-content">
-        <Outlet />
+        <RouteErrorBoundary>
+          <Outlet />
+        </RouteErrorBoundary>
       </main>
       <Flex
         component="nav"

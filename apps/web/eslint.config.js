@@ -4,6 +4,9 @@ import tseslint from 'typescript-eslint';
 
 // Типы API не пишутся руками, поэтому единственный способ обратиться к сети —
 // сгенерированный клиент через точку отправки запросов `src/shared/api/mutator.ts`.
+// Запрещены обе формы обращения к `fetch`: по имени (`fetch(...)`, `const f = fetch`)
+// и через любой объект (`self.fetch(...)`, `globalThis.fetch(...)`, `window.fetch(...)`,
+// `window['fetch'](...)`).
 const FETCH_ONLY_IN_MUTATOR =
   'Запросы к API отправляются только через src/shared/api/mutator.ts (сгенерированный клиент).';
 
@@ -19,10 +22,16 @@ export default tseslint.config(
   {
     rules: {
       'no-restricted-globals': ['error', { name: 'fetch', message: FETCH_ONLY_IN_MUTATOR }],
-      'no-restricted-properties': [
+      'no-restricted-syntax': [
         'error',
-        { object: 'globalThis', property: 'fetch', message: FETCH_ONLY_IN_MUTATOR },
-        { object: 'window', property: 'fetch', message: FETCH_ONLY_IN_MUTATOR },
+        {
+          selector: "MemberExpression[property.name='fetch']",
+          message: FETCH_ONLY_IN_MUTATOR,
+        },
+        {
+          selector: "MemberExpression[property.type='Literal'][property.value='fetch']",
+          message: FETCH_ONLY_IN_MUTATOR,
+        },
       ],
     },
   },
@@ -30,7 +39,7 @@ export default tseslint.config(
     files: ['src/shared/api/mutator.ts'],
     rules: {
       'no-restricted-globals': 'off',
-      'no-restricted-properties': 'off',
+      'no-restricted-syntax': 'off',
     },
   },
 );

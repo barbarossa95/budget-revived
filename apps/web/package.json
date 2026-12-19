@@ -7,7 +7,7 @@
     "dev": "pnpm gen:api && vite",
     "build": "pnpm gen:api && tsc --noEmit && vite build",
     "gen:api": "orval",
-    "lint": "eslint . && prettier --check .",
+    "lint": "eslint . --max-warnings 0 && prettier --check .",
     "format": "prettier --write .",
     "typecheck": "pnpm gen:api && tsc --noEmit",
     "test": "pnpm gen:api && vitest run"
