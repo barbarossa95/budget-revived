@@ -1,6 +1,70 @@
 {
   "components": {
     "schemas": {
+      "AccountListResponse": {
+        "description": "Счета, доступные пользователю, в порядке создания.",
+        "items": {
+          "$ref": "#/components/schemas/AccountResponse"
+        },
+        "title": "AccountListResponse",
+        "type": "array"
+      },
+      "AccountNameRequest": {
+        "description": "Тело создания и переименования счёта: только имя.",
+        "properties": {
+          "name": {
+            "description": "Имя счёта: 1–100 символов после отбрасывания пробелов по краям.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "AccountNameRequest",
+        "type": "object"
+      },
+      "AccountResponse": {
+        "description": "Счёт в теле ответа; `role` — роль пользователя, которому выдан токен, в этом счёте.",
+        "properties": {
+          "created_at": {
+            "description": "Момент создания счёта (ISO 8601, UTC).",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "description": "Идентификатор счёта (UUID).",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "description": "Имя счёта.",
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "description": "Роль пользователя в счёте: `owner` — владелец, `member` — участник с совместным доступом.",
+            "enum": [
+              "owner",
+              "member"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "role",
+          "created_at"
+        ],
+        "title": "AccountResponse",
+        "type": "object"
+      },
       "DevLoginRequest": {
         "description": "Тело заглушки входа для разработки: пользователь задаётся идентификатором Telegram.",
         "properties": {
@@ -224,6 +288,245 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/accounts": {
+      "get": {
+        "description": "Возвращает счета, доступные пользователю, в порядке создания:\nпо возрастанию времени создания, при равном времени — по возрастанию идентификатора.",
+        "operationId": "getAccounts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Счета"
+      },
+      "post": {
+        "description": "Создаёт счёт с заданным именем; владелец — пользователь, которому выдан токен.\n\nПробельные символы по краям имени отбрасываются; имя должно остаться длиной\nот 1 до 100 символов, иначе ответ — 422.",
+        "operationId": "postAccounts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountNameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Тело запроса превышает 64 КиБ"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Создание счёта"
+      }
+    },
+    "/api/accounts/{account_id}": {
+      "delete": {
+        "description": "Удаляет счёт, которым владеет пользователь.\n\nСчёт, которого нет или который недоступен пользователю, отвечает 404.",
+        "operationId": "deleteAccountsByAccountId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт не существует или недоступен пользователю"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Удаление счёта"
+      },
+      "patch": {
+        "description": "Переименовывает счёт, которым владеет пользователь.\n\nИмя — 1–100 символов после отбрасывания пробелов по краям. Счёт, которого нет или\nкоторый недоступен пользователю, отвечает 404.",
+        "operationId": "patchAccountsByAccountId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountNameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт не существует или недоступен пользователю"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Тело запроса превышает 64 КиБ"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Переименование счёта"
+      }
+    },
     "/api/auth/dev": {
       "post": {
         "description": "Заглушка входа без Telegram для локальной разработки: создаёт или обновляет пользователя с заданным `telegram_id` и выдаёт токен доступа — в той же форме, что и `POST /api/auth/telegram`. Отвечает 404, пока одновременно не заданы `APP_ENV=dev` и `DEV_AUTH_ENABLED=true`.",

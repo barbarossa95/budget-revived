@@ -12,6 +12,7 @@ from fastapi import APIRouter, FastAPI
 from pydantic import BaseModel
 
 from app import __version__, cli
+from app.api.accounts import ACCOUNT_NOT_FOUND_DESCRIPTION
 from app.api.auth import INVALID_INIT_DATA_DETAIL
 from app.api.deps import UNAUTHORIZED_DETAIL
 from app.api.router import API_PREFIX
@@ -71,7 +72,16 @@ def test_all_operation_ids_are_unique() -> None:
     """Идентификаторы в порядке регистрации маршрутов; каждый уникален."""
     identifiers = operation_ids(create_app().openapi())
 
-    assert identifiers == ["getHealth", "postAuthTelegram", "postAuthDev", "getMe"]
+    assert identifiers == [
+        "getHealth",
+        "postAuthTelegram",
+        "postAuthDev",
+        "getMe",
+        "getAccounts",
+        "postAccounts",
+        "patchAccountsByAccountId",
+        "deleteAccountsByAccountId",
+    ]
     assert len(set(identifiers)) == len(identifiers)
 
 
@@ -422,8 +432,9 @@ def test_error_responses_are_documented_with_project_error_model(
 
 
 def test_security_scheme_is_declared_once_and_only_for_protected_routes() -> None:
-    """Сценарий «Схема в контракте»: `GET /api/me` объявляет схему `HTTPBearer`, операции
-    входа обходятся без авторизации; схема безопасности в контракте ровно одна."""
+    """Сценарий «Схема в контракте»: `GET /api/me` и все операции счетов объявляют схему
+    `HTTPBearer`, операции входа обходятся без авторизации; схема безопасности в контракте
+    ровно одна. Порядок защищённых операций — как в отсортированном файле контракта."""
     contract = committed_contract()
 
     assert contract["components"]["securitySchemes"] == {
@@ -440,7 +451,13 @@ def test_security_scheme_is_declared_once_and_only_for_protected_routes() -> Non
         for operation in path_item.values()
         if isinstance(operation, dict) and "security" in operation
     ]
-    assert protected == ["getMe"]
+    assert protected == [
+        "getAccounts",
+        "postAccounts",
+        "deleteAccountsByAccountId",
+        "patchAccountsByAccountId",
+        "getMe",
+    ]
     assert "security" not in operation_of(contract, "/api/health", "get")
 
 
@@ -473,6 +490,186 @@ def test_contract_is_the_same_in_dev_and_prod(tmp_path: Path, dev_auth_enabled: 
     stub = operation_of(contract, "/api/auth/dev", "post")
     assert stub["operationId"] == "postAuthDev"
     assert json_schema_of(stub["responses"]["404"]) == ERROR_SCHEMA
+
+
+# --- Контракт счетов: сценарии требования «Контракт содержит операции счетов» ---
+
+ACCOUNTS_LIST_PATH = "/api/accounts"
+ACCOUNTS_ITEM_PATH = "/api/accounts/{account_id}"
+ACCOUNT_SECURITY: list[dict[str, list[str]]] = [{"HTTPBearer": []}]
+
+# «Путь, метод, operationId, схема тела запроса или `None`» — в порядке регистрации маршрутов.
+ACCOUNT_OPERATIONS = [
+    (ACCOUNTS_LIST_PATH, "get", "getAccounts", None),
+    (ACCOUNTS_LIST_PATH, "post", "postAccounts", "AccountNameRequest"),
+    (ACCOUNTS_ITEM_PATH, "patch", "patchAccountsByAccountId", "AccountNameRequest"),
+    (ACCOUNTS_ITEM_PATH, "delete", "deleteAccountsByAccountId", None),
+]
+
+# Успех операции → код ответа (схема — `$ref` на `AccountResponse`, у списка — на список).
+ACCOUNT_SUCCESS_CODES = {
+    "getAccounts": "200",
+    "postAccounts": "201",
+    "patchAccountsByAccountId": "200",
+    "deleteAccountsByAccountId": "204",
+}
+
+
+@pytest.mark.parametrize(("path", "method", "operation_id", "request_schema"), ACCOUNT_OPERATIONS)
+def test_contract_contains_accounts_operations(
+    path: str, method: str, operation_id: str, request_schema: str | None
+) -> None:
+    """Сценарии «Файл контракта актуален» и «Каждая операция счетов защищена схемой»:
+    четыре операции с заданными `operationId`, телом (или его отсутствием) и схемой
+    безопасности `HTTPBearer`."""
+    operation = operation_of(committed_contract(), path, method)
+
+    assert operation["operationId"] == operation_id
+    if request_schema is None:
+        assert "requestBody" not in operation, operation_id
+    else:
+        assert operation["requestBody"]["required"] is True, operation_id
+        assert json_schema_of(operation["requestBody"]) == {
+            "$ref": f"#/components/schemas/{request_schema}"
+        }, operation_id
+    assert operation["security"] == ACCOUNT_SECURITY, operation_id
+
+
+@pytest.mark.parametrize(
+    ("method", "operation_id"),
+    [("patch", "patchAccountsByAccountId"), ("delete", "deleteAccountsByAccountId")],
+)
+def test_account_operations_take_a_single_uuid_path_parameter(
+    method: str, operation_id: str
+) -> None:
+    """Единственный параметр операций с идентификатором — `account_id`: в пути,
+    обязательный, строка в формате UUID."""
+    operation = operation_of(committed_contract(), ACCOUNTS_ITEM_PATH, method)
+
+    (parameter,) = operation["parameters"]
+    assert parameter["name"] == "account_id"
+    assert parameter["in"] == "path"
+    assert parameter["required"] is True
+    assert parameter["schema"]["type"] == "string"
+    assert parameter["schema"]["format"] == "uuid"
+
+
+def test_accounts_operations_document_success_responses() -> None:
+    """Коды успеха: 200 у списка (`$ref` на `AccountListResponse` — без встроенной схемы
+    массива), 201 у создания и 200 у переименования (`$ref` на `AccountResponse`),
+    204 у удаления — без `content`."""
+    contract = committed_contract()
+    listing = operation_of(contract, ACCOUNTS_LIST_PATH, "get")
+    created = operation_of(contract, ACCOUNTS_LIST_PATH, "post")
+    renamed = operation_of(contract, ACCOUNTS_ITEM_PATH, "patch")
+    deleted = operation_of(contract, ACCOUNTS_ITEM_PATH, "delete")
+
+    assert json_schema_of(listing["responses"]["200"]) == {
+        "$ref": "#/components/schemas/AccountListResponse"
+    }
+    assert json_schema_of(created["responses"]["201"]) == {
+        "$ref": "#/components/schemas/AccountResponse"
+    }
+    assert json_schema_of(renamed["responses"]["200"]) == {
+        "$ref": "#/components/schemas/AccountResponse"
+    }
+    # Служебный заголовок встроенного массива (`Response Getaccounts`) в файл не попадает.
+    assert "Response Getaccounts" not in json.dumps(contract, ensure_ascii=False)
+    assert deleted["responses"]["204"] == {"description": "Successful Response"}
+
+
+def test_account_list_response_is_a_named_array_component() -> None:
+    """Компонента `AccountListResponse`: массив элементов `AccountResponse` с описанием,
+    которое клиент читает из контракта."""
+    component = schema_of(committed_contract(), "AccountListResponse")
+
+    assert component["type"] == "array"
+    assert component["items"] == {"$ref": "#/components/schemas/AccountResponse"}
+    assert component["description"]
+    assert "Response Getaccounts" not in OPENAPI_FILE.read_text(encoding="utf-8")
+
+
+# «Путь, метод, код, описание» — ответы ошибок, документированные операциями счетов.
+ACCOUNT_ERROR_RESPONSES = [
+    (ACCOUNTS_LIST_PATH, "get", "401", UNAUTHORIZED_DETAIL),
+    (ACCOUNTS_LIST_PATH, "post", "401", UNAUTHORIZED_DETAIL),
+    (ACCOUNTS_LIST_PATH, "post", "413", REQUEST_TOO_LARGE_DETAIL),
+    (ACCOUNTS_ITEM_PATH, "patch", "401", UNAUTHORIZED_DETAIL),
+    (ACCOUNTS_ITEM_PATH, "patch", "404", ACCOUNT_NOT_FOUND_DESCRIPTION),
+    (ACCOUNTS_ITEM_PATH, "patch", "413", REQUEST_TOO_LARGE_DETAIL),
+    (ACCOUNTS_ITEM_PATH, "delete", "401", UNAUTHORIZED_DETAIL),
+    (ACCOUNTS_ITEM_PATH, "delete", "404", ACCOUNT_NOT_FOUND_DESCRIPTION),
+]
+
+
+@pytest.mark.parametrize(("path", "method", "code", "description"), ACCOUNT_ERROR_RESPONSES)
+def test_accounts_error_responses_are_documented_with_project_error_model(
+    path: str, method: str, code: str, description: str
+) -> None:
+    """Коды 401 (все четыре операции), 404 (переименование и удаление) и 413 (создание и
+    переименование) описаны с моделью ошибки проекта."""
+    response = operation_of(committed_contract(), path, method)["responses"][code]
+
+    assert response["description"] == description
+    assert json_schema_of(response) == ERROR_SCHEMA
+
+
+@pytest.mark.parametrize(("path", "method", "operation_id", "request_schema"), ACCOUNT_OPERATIONS)
+def test_accounts_operations_document_exactly_the_planned_codes(
+    path: str, method: str, operation_id: str, request_schema: str | None
+) -> None:
+    """Помимо успеха (и штатного 422 у операций с телом или параметром) операции описывают
+    только запланированные коды ошибок: 401 — везде, 404 — с идентификатором, 413 — с телом.
+    Незапланированный код в контракте был бы замечен."""
+    operation = operation_of(committed_contract(), path, method)
+    responses = operation["responses"]
+
+    documented = {
+        code
+        for error_path, error_method, code, _ in ACCOUNT_ERROR_RESPONSES
+        if (error_path, error_method) == (path, method)
+    }
+    validation = {"422"} if request_schema is not None or method != "get" else set()
+    assert set(responses) == {ACCOUNT_SUCCESS_CODES[operation_id], *documented} | validation
+
+
+def test_contract_contains_accounts_schemas() -> None:
+    """Схемы запроса и ответа счетов: состав полей, обязательность, границы имени,
+    перечисление роли, формат даты и непустые описания полей (сценарий
+    «Описания для клиента»)."""
+    contract = committed_contract()
+
+    name_request = schema_of(contract, "AccountNameRequest")
+    assert set(name_request["properties"]) == {"name"}
+    assert name_request["required"] == ["name"]
+    name = name_request["properties"]["name"]
+    assert name["type"] == "string"
+    assert name["minLength"] == 1
+    assert name["maxLength"] == 100
+    assert name["description"]
+
+    account = schema_of(contract, "AccountResponse")
+    assert set(account["properties"]) == {"id", "name", "role", "created_at"}
+    assert set(account["required"]) == {"id", "name", "role", "created_at"}
+    properties = account["properties"]
+    assert properties["id"]["type"] == "string"
+    assert properties["id"]["format"] == "uuid"
+    assert properties["name"]["type"] == "string"
+    assert properties["role"]["type"] == "string"
+    assert properties["role"]["enum"] == ["owner", "member"]
+    assert properties["role"]["description"]
+    assert properties["created_at"]["type"] == "string"
+    assert properties["created_at"]["format"] == "date-time"
+
+
+def test_accounts_descriptions_for_the_client_are_in_the_contract() -> None:
+    """Сценарий «Описания для клиента»: описание операции `getAccounts` сообщает порядок
+    списка; поля `name` схемы запроса и `role` схемы ответа имеют непустое описание."""
+    contract = committed_contract()
+
+    assert "в порядке создания" in operation_of(contract, ACCOUNTS_LIST_PATH, "get")["description"]
+    assert schema_of(contract, "AccountNameRequest")["properties"]["name"]["description"]
+    assert schema_of(contract, "AccountResponse")["properties"]["role"]["description"]
 
 
 class ProbeCreateRequest(BaseModel):

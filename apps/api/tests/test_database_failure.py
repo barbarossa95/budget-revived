@@ -1,6 +1,6 @@
-"""Тесты отказа базы данных на маршрутах входа и `/api/me`: клиент получает общий 500,
-а журнал и трейсбек сервера — только класс ошибки, без параметров SQL (имени пользователя,
-идентификатора Telegram, идентификатора пользователя в базе)."""
+"""Тесты отказа базы данных на маршрутах входа, `/api/me` и `/api/accounts`: клиент получает
+общий 500, а журнал и трейсбек сервера — только класс ошибки, без параметров SQL (имени
+пользователя, идентификатора Telegram, идентификатора пользователя в базе)."""
 
 import logging
 import traceback
@@ -14,13 +14,24 @@ import pytest
 from fastapi import FastAPI
 
 from app.api.auth import UserWriteError
+from app.core.config import DEV_JWT_SECRET, TEST_JWT_SECRET
 from app.main import INTERNAL_SERVER_ERROR_DETAIL, create_app
-from tests.helpers import BASE_URL, make_test_settings, rendered_log, running, sqlite_url
+from app.models.user import upsert_user
+from tests.helpers import (
+    BASE_URL,
+    app_session,
+    make_test_settings,
+    rendered_log,
+    run_alembic,
+    running,
+    sqlite_url,
+)
 from tests.telegram import bearer_headers, make_init_data, make_token, now, unique_telegram_id
 
 TELEGRAM_PATH = "/api/auth/telegram"
 DEV_PATH = "/api/auth/dev"
 ME_PATH = "/api/me"
+ACCOUNTS_PATH = "/api/accounts"
 INTERNAL_SERVER_ERROR_BODY = {"detail": INTERNAL_SERVER_ERROR_DETAIL}
 NAME = "Аполлинарий"
 LAST_NAME = "Петров"
@@ -174,4 +185,46 @@ async def test_me_on_failing_database_logs_no_statement_parameters(
     assert "FROM users" in log
     assert "[SQL parameters hidden due to hide_parameters=True]" in log
     for internal in (str(user_id), user_id.hex, token, "[parameters:"):
+        assert internal not in log, internal
+
+
+async def test_accounts_on_database_without_accounts_table_logs_no_statement_parameters(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Сценарий «Таблица счетов недоступна» (требование «Сбой базы не раскрывает данные
+    счетов»): база доведена только до ревизии `users` — реальный случай, когда существующая
+    база разработки не доведена до новой миграции. `GET /api/accounts` с действительным
+    токеном отвечает общим 500, а в журнале есть класс ошибки и отметка о скрытых
+    параметрах, но нет значений параметров оператора, токена и ключей."""
+    url = sqlite_url(tmp_path / "users-only" / "app.db")
+    assert run_alembic(url, "upgrade", "6d152799b612").returncode == 0
+    app = create_app(make_test_settings(database_url=url))
+    async with running(app):
+        async with app_session(app) as session:
+            user_id = await upsert_user(
+                session, telegram_id=unique_telegram_id(), name=f"{NAME} {LAST_NAME}"
+            )
+            await session.commit()
+        token = make_token(str(user_id), issued_at=now(), lifetime=3600)
+        with caplog.at_level(logging.DEBUG, logger="app"):
+            async with client_of(app, raise_app_exceptions=False) as client:
+                response = await client.get(ACCOUNTS_PATH, headers=bearer_headers(token))
+
+    assert response.status_code == 500
+    assert response.json() == INTERNAL_SERVER_ERROR_BODY
+    log = rendered_log(caplog)
+    # Причина видна — классом ошибки и текстом оператора без значений: таблицы нет.
+    assert "OperationalError" in log
+    assert "no such table: accounts" in log
+    assert "[SQL parameters hidden due to hide_parameters=True]" in log
+    for internal in (
+        token,
+        str(user_id),
+        user_id.hex,
+        "[parameters:",
+        NAME,
+        LAST_NAME,
+        TEST_JWT_SECRET,
+        DEV_JWT_SECRET,
+    ):
         assert internal not in log, internal

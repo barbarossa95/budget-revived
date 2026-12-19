@@ -245,6 +245,48 @@ Mini App входит заново автоматически. «Выйти» в
   заголовком, а отладка SDK Telegram выключена (иначе SDK выводил бы параметры запуска
   вместе с `initData`).
 
+## Счета
+
+Счёт — контейнер операций (например, «Наличные», «Карта»); все маршруты счетов требуют токен
+доступа — заголовок `Authorization: Bearer <токен>` (см. «Аутентификация»).
+
+- `GET /api/accounts` — счета пользователя в порядке создания. Тело ответа —
+  `[{id, name, role, created_at}]`; пока возвращаются только собственные счета, поэтому `role`
+  каждого элемента равен `owner`.
+- `POST /api/accounts` — создать счёт. Тело: `{"name": "…"}`. Ответ — `201` с новым счётом
+  (`id`, `name`, `role`, `created_at`). Имя — 1–100 символов после отбрасывания пробелов по
+  краям, иначе `422`.
+- `PATCH /api/accounts/{account_id}` — переименовать счёт (только владелец). Тело:
+  `{"name": "…"}`. Ответ — `200` со счётом.
+- `DELETE /api/accounts/{account_id}` — удалить счёт (только владелец). Ответ — `204` без
+  тела.
+
+Ошибки: чужой или несуществующий счёт — `404` (существование счёта не раскрывается),
+идентификатор не UUID — `422`, без токена — `401`.
+
+Токен для примеров выдаёт заглушка входа (см. «Вход для разработки»):
+
+```sh
+curl -si localhost:8000/api/accounts -H "Authorization: Bearer <токен>" -H 'Content-Type: application/json' -d '{"name":"Наличные"}'
+# HTTP/1.1 201 Created
+# {"id":"…","name":"Наличные","role":"owner","created_at":"2026-12-19T18:44:38.865804Z"}
+curl -s localhost:8000/api/accounts -H "Authorization: Bearer <токен>"
+# [{"id":"…","name":"Наличные","role":"owner","created_at":"2026-12-19T18:44:38.865804Z"}]
+curl -si -X PATCH localhost:8000/api/accounts/<id> -H "Authorization: Bearer <токен>" -H 'Content-Type: application/json' -d '{"name":"Карта"}'
+# HTTP/1.1 200 OK
+curl -si -X DELETE localhost:8000/api/accounts/<id> -H "Authorization: Bearer <токен>"
+# HTTP/1.1 204 No Content
+```
+
+На существующей базе перед первым обращением к счетам выполните миграции — при старте
+сервиса они не применяются:
+
+```sh
+uv run --locked --directory apps/api alembic upgrade head
+```
+
+Без этого маршруты счетов отвечают `500`.
+
 ## Проверки
 
 Все команды выполняются из корня репозитория.

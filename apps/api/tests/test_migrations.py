@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy.dialects import sqlite
 
 from app.core.db import PRIVATE_DIRECTORY_MODE, Database
+from app.models.account import Account
 from app.models.user import User
 from tests.helpers import (
     ALEMBIC_DIR,
@@ -27,8 +28,9 @@ from tests.helpers import (
     sqlite_url,
 )
 
-# Таблицы чистой базы после `upgrade head`: служебная таблица Alembic и таблицы ревизий.
-TABLES_AT_HEAD = ["alembic_version", "users"]
+# Таблицы чистой базы после `upgrade head`: служебная таблица Alembic и таблицы ревизий
+# (`users`, `accounts`) — по имени.
+TABLES_AT_HEAD = ["accounts", "alembic_version", "users"]
 
 # Однодневная модель: живёт только во временном каталоге и в метаданных дочернего
 # процесса, поэтому в реальном приложении и в контракте ничего не появляется.
@@ -226,7 +228,7 @@ def unique_constraint_columns(database_file: Path, table: str) -> set[str]:
     }
 
 
-def test_upgrade_head_on_clean_database_creates_users_table(tmp_path: Path) -> None:
+def test_upgrade_head_on_clean_database_creates_all_tables(tmp_path: Path) -> None:
     """Чистая база после `upgrade head`: служебная таблица Alembic и таблицы всех ревизий."""
     database_file = tmp_path / "clean" / "app.db"
 
@@ -330,6 +332,167 @@ def test_downgrade_base_removes_users_table(tmp_path: Path) -> None:
     assert sqlite_tables(database_file) == TABLES_AT_HEAD
 
 
+# --- Таблица счетов: ревизия `create accounts` ---
+
+# Колонки `accounts` после миграции: имя, тип, обязательность, значение по умолчанию.
+# Значения по умолчанию в базе нет — как у `users`: метки времени задаёт приложение
+# (осознанные, в UTC).
+ACCOUNTS_COLUMNS = [
+    ("id", "CHAR(32)", 1, None),
+    ("name", "VARCHAR(100)", 1, None),
+    ("owner_id", "CHAR(32)", 1, None),
+    ("created_at", "DATETIME", 1, None),
+    ("updated_at", "DATETIME", 1, None),
+]
+
+# Прямая запись в базу, минуя приложение: пользователь и счёт со всеми колонками.
+USER_ID = "a" * 32
+ACCOUNT_ID = "c" * 32
+MOMENT = "2000-01-01 06:30:00.000000"
+INSERT_USER = (
+    "INSERT INTO users (id, telegram_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
+)
+INSERT_ACCOUNT = (
+    "INSERT INTO accounts (id, name, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
+)
+
+
+def table_indexes(database_file: Path, table: str) -> set[str]:
+    """Имена индексов таблицы — созданные миграцией и автоматические (первичный ключ)."""
+    return {
+        str(name)
+        for (name,) in sqlite_rows(database_file, "SELECT name FROM pragma_index_list(?)", table)
+    }
+
+
+def foreign_keys(database_file: Path, table: str) -> list[tuple[str, str, str, str]]:
+    """Внешние ключи таблицы (`pragma foreign_key_list`): родительская таблица,
+    колонка → колонка родителя, действие при удалении родительской строки."""
+    return [
+        (str(parent), str(column), str(referenced), str(on_delete))
+        for parent, column, referenced, on_delete in sqlite_rows(
+            database_file,
+            'SELECT "table", "from", "to", on_delete FROM pragma_foreign_key_list(?)',
+            table,
+        )
+    ]
+
+
+def test_accounts_table_schema_matches_the_model(tmp_path: Path) -> None:
+    """Ревизия счетов создаёт таблицу, описанную моделью: колонки и типы (`pragma_table_info`),
+    первичный ключ и внешний ключ по соглашению `Base`, каскад при удалении владельца
+    (в определении таблицы и в `pragma foreign_key_list`), индекс по владельцу."""
+    database_file = tmp_path / "accounts-schema" / "app.db"
+    assert run_alembic(sqlite_url(database_file), "upgrade", "head").returncode == 0
+
+    assert table_columns(database_file, "accounts") == ACCOUNTS_COLUMNS
+    dialect = sqlite.dialect()
+    model_types = {
+        column.name: column.type.compile(dialect=dialect) for column in Account.__table__.columns
+    }
+    columns = table_columns(database_file, "accounts")
+    assert {name: kind for name, kind, _, _ in columns} == model_types
+
+    definition = table_definition(database_file, "accounts")
+    assert "CONSTRAINT pk_accounts PRIMARY KEY (id)" in definition
+    assert (
+        "CONSTRAINT fk_accounts_owner_id_users FOREIGN KEY(owner_id) REFERENCES users (id) "
+        "ON DELETE CASCADE"
+    ) in definition
+    assert foreign_keys(database_file, "accounts") == [("users", "owner_id", "id", "CASCADE")]
+    # Индекс по владельцу — не единственный: первичный ключ не из `INTEGER` SQLite держит
+    # собственным автоматическим индексом (`sqlite_autoindex_accounts_1`).
+    assert "ix_accounts_owner_id" in table_indexes(database_file, "accounts")
+
+
+def test_with_foreign_keys_enabled_orphan_is_rejected_and_user_delete_cascades(
+    tmp_path: Path,
+) -> None:
+    """Сценарии «Пользователь удалён» и «Счёт без владельца» на прямом соединении с
+    включёнными внешними ключами (так работает движок приложения): счёт-сирота
+    отвергается, удаление пользователя удаляет его счета."""
+    database_file = tmp_path / "cascade" / "app.db"
+    assert run_alembic(sqlite_url(database_file), "upgrade", "head").returncode == 0
+    account_count = "SELECT count(*) FROM accounts"
+
+    with closing(sqlite3.connect(database_file)) as connection:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute(INSERT_USER, (USER_ID, 1, "Иван", MOMENT, MOMENT))
+
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint failed"):
+            connection.execute(INSERT_ACCOUNT, (ACCOUNT_ID, "Сирота", "f" * 32, MOMENT, MOMENT))
+        assert connection.execute(account_count).fetchone() == (0,)
+
+        connection.execute(INSERT_ACCOUNT, (ACCOUNT_ID, "Наличные", USER_ID, MOMENT, MOMENT))
+        connection.execute(INSERT_ACCOUNT, ("d" * 32, "Карта", USER_ID, MOMENT, MOMENT))
+        assert connection.execute(account_count).fetchone() == (2,)
+
+        connection.execute("DELETE FROM users WHERE id = ?", (USER_ID,))
+        assert connection.execute(account_count).fetchone() == (0,)
+
+
+def test_without_foreign_keys_pragma_orphan_is_accepted_and_delete_does_not_cascade(
+    tmp_path: Path,
+) -> None:
+    """Без `PRAGMA foreign_keys=ON` SQLite не контролирует внешние ключи (так работает
+    прямое соединение и движок миграций): счёт-сирота принимается, а удаление
+    пользователя счёт не удаляет — каскад зависит от прагмы, которую включает движок
+    приложения на каждом соединении."""
+    database_file = tmp_path / "no-pragma" / "app.db"
+    assert run_alembic(sqlite_url(database_file), "upgrade", "head").returncode == 0
+    account_count = "SELECT count(*) FROM accounts"
+
+    with closing(sqlite3.connect(database_file)) as connection:
+        assert connection.execute("PRAGMA foreign_keys").fetchone() == (0,)
+
+        connection.execute(INSERT_ACCOUNT, (ACCOUNT_ID, "Сирота", USER_ID, MOMENT, MOMENT))
+        connection.execute(INSERT_USER, (USER_ID, 1, "Иван", MOMENT, MOMENT))
+        connection.execute(INSERT_ACCOUNT, ("d" * 32, "Карта", USER_ID, MOMENT, MOMENT))
+
+        connection.execute("DELETE FROM users WHERE id = ?", (USER_ID,))
+        assert connection.execute(account_count).fetchone() == (2,)
+
+
+async def test_timestamps_of_migrated_accounts_are_read_as_aware_utc(tmp_path: Path) -> None:
+    """Дата счёта, записанная прямо SQL (без зоны — так её хранит SQLite), читается
+    моделью как осознанное время UTC: миграция счетов и модель согласованы."""
+    database_file = tmp_path / "account-timestamps" / "app.db"
+    url = sqlite_url(database_file)
+    assert run_alembic(url, "upgrade", "head").returncode == 0
+    with closing(sqlite3.connect(database_file)) as connection:
+        connection.execute(INSERT_USER, (USER_ID, 1, "Иван", MOMENT, MOMENT))
+        connection.execute(INSERT_ACCOUNT, (ACCOUNT_ID, "Наличные", USER_ID, MOMENT, MOMENT))
+        connection.commit()
+
+    database = Database(url)
+    try:
+        async with database.session_factory() as session:
+            stored = await session.get(Account, uuid.UUID(ACCOUNT_ID))
+    finally:
+        await database.dispose()
+
+    assert stored is not None
+    assert stored.owner_id == uuid.UUID(USER_ID)
+    assert stored.created_at == datetime(2000, 1, 1, 6, 30, tzinfo=UTC)
+    assert stored.updated_at == datetime(2000, 1, 1, 6, 30, tzinfo=UTC)
+
+
+def test_downgrade_previous_revision_removes_accounts_table(tmp_path: Path) -> None:
+    """Откат ревизии счетов (`downgrade -1`) удаляет `accounts`, оставляя `users`;
+    повторное применение создаёт таблицу снова."""
+    database_file = tmp_path / "accounts-downgrade" / "app.db"
+    url = sqlite_url(database_file)
+    assert run_alembic(url, "upgrade", "head").returncode == 0
+    assert sqlite_tables(database_file) == TABLES_AT_HEAD
+
+    reverted = run_alembic(url, "downgrade", "-1")
+
+    assert reverted.returncode == 0, reverted.stderr
+    assert sqlite_tables(database_file) == ["alembic_version", "users"]
+    assert run_alembic(url, "upgrade", "head").returncode == 0
+    assert sqlite_tables(database_file) == TABLES_AT_HEAD
+
+
 def test_alembic_ini_is_ascii_only() -> None:
     """Alembic читает ini в кодировке локали: при `LC_ALL=C` не-ASCII комментарий
     ломает любую команду."""
@@ -387,7 +550,8 @@ def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
     repository_files = repository_alembic_files()
 
     # 1. Первая миграция по новой модели применима сразу после генерации. Вместе с
-    #    однодневной моделью создаётся и `users`: `env.py` импортирует модели приложения.
+    #    однодневной моделью создаются и таблицы приложения (`users`, `accounts`):
+    #    `env.py` импортирует модели приложения.
     write_model(sandbox, PROBE_MODEL_V1)
     created = run_with_model(sandbox, url, "revision", "--autogenerate", "-m", "create probe")
     assert created.returncode == 0, created.stderr
@@ -401,7 +565,7 @@ def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
 
     applied = run_with_model(sandbox, url, "upgrade", "head")
     assert applied.returncode == 0, applied.stderr
-    assert sqlite_tables(database_file) == ["alembic_version", "probe", "users"]
+    assert sqlite_tables(database_file) == ["accounts", "alembic_version", "probe", "users"]
     assert table_columns(database_file, "probe") == PROBE_COLUMNS_V1
     # Имена ограничений — по единому соглашению `Base`: на них ссылаются следующие миграции.
     assert "CONSTRAINT pk_probe PRIMARY KEY (id)" in table_definition(database_file, "probe")

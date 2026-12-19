@@ -272,33 +272,39 @@ def app_with_probe_routes(paths: list[str]) -> FastAPI:
     return app
 
 
-def operation_ids(app: FastAPI) -> dict[str, str]:
+def operation_ids(app: FastAPI) -> dict[tuple[str, str], str]:
+    """`operationId` по паре «путь + метод»: у одного пути может быть несколько операций
+    (`PATCH` и `DELETE /api/accounts/{account_id}`), ключ по одному пути их затирал бы."""
     schema = app.openapi()
     return {
-        path: operation["operationId"]
+        (path, method): operation["operationId"]
         for path, operations in schema["paths"].items()
-        for operation in operations.values()
+        for method, operation in operations.items()
     }
 
 
 def test_adding_routes_keeps_existing_operation_ids() -> None:
-    # Все настоящие пути уже заняты (`/health`, `/me`, `/auth/dev` и другие), поэтому
-    # проверяем на свободных пробных путях.
+    # Все настоящие пути уже заняты (`/health`, `/me`, `/auth/dev`, `/accounts` и другие),
+    # поэтому проверяем на свободных пробных путях.
     before = operation_ids(app_with_probe_routes(["/probes/a", "/probes/b"]))
     after = operation_ids(
-        app_with_probe_routes(["/probes/a", "/probes/b", "/accounts", "/accounts/{account_id}"])
+        app_with_probe_routes(["/probes/a", "/probes/b", "/probes/list", "/probes/{probe_id}"])
     )
 
     assert before == {
-        "/api/health": "getHealth",
-        "/api/auth/telegram": "postAuthTelegram",
-        "/api/auth/dev": "postAuthDev",
-        "/api/me": "getMe",
-        "/api/probes/a": "getProbesA",
-        "/api/probes/b": "getProbesB",
+        ("/api/health", "get"): "getHealth",
+        ("/api/auth/telegram", "post"): "postAuthTelegram",
+        ("/api/auth/dev", "post"): "postAuthDev",
+        ("/api/me", "get"): "getMe",
+        ("/api/accounts", "get"): "getAccounts",
+        ("/api/accounts", "post"): "postAccounts",
+        ("/api/accounts/{account_id}", "patch"): "patchAccountsByAccountId",
+        ("/api/accounts/{account_id}", "delete"): "deleteAccountsByAccountId",
+        ("/api/probes/a", "get"): "getProbesA",
+        ("/api/probes/b", "get"): "getProbesB",
     }
     assert after == before | {
-        "/api/accounts": "getAccounts",
-        "/api/accounts/{account_id}": "getAccountsByAccountId",
+        ("/api/probes/list", "get"): "getProbesList",
+        ("/api/probes/{probe_id}", "get"): "getProbesByProbeId",
     }
     assert len(set(after.values())) == len(after)

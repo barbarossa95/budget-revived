@@ -3,6 +3,10 @@
 Подпись и кодирование выполняются здесь независимо от `app/core/security.py` — по алгоритму
 из документации Telegram (core.telegram.org/bots/webapps, «Validating data received via the
 Mini App»): тесты сверяют производственный код с независимой реализацией.
+
+Здесь же — то, что нужно каждому защищённому маршруту: пользователь, созданный прямо в базе
+(`make_user`), действительный токен для него (`token_for`) и набор запросов, которые обязаны
+быть отклонены с 401 (`rejected_requests`, `REJECTED_REQUESTS`).
 """
 
 import hashlib
@@ -10,14 +14,19 @@ import hmac
 import json
 import secrets
 import time
+import uuid
 from collections.abc import Mapping, Sequence
 from random import SystemRandom
 from typing import Any
 from urllib.parse import parse_qsl, urlencode
 
 import jwt
+from fastapi import FastAPI
 
-from tests.helpers import TEST_BOT_TOKEN, TEST_JWT_SECRET
+from app.core.config import DEV_JWT_SECRET
+from app.core.security import create_access_token
+from app.models.user import upsert_user
+from tests.helpers import TEST_BOT_TOKEN, TEST_JWT_SECRET, app_session
 
 RANDOM = SystemRandom()
 
@@ -181,3 +190,56 @@ def now() -> int:
 def bearer_headers(token: str) -> dict[str, str]:
     """Заголовок защищённого запроса: `Authorization: Bearer <токен>`."""
     return {"Authorization": f"Bearer {token}"}
+
+
+async def make_user(app: FastAPI, telegram_id: int | None = None) -> uuid.UUID:
+    """Создаёт пользователя прямо в базе и возвращает его `id`."""
+    async with app_session(app) as session:
+        user_id = await upsert_user(
+            session,
+            telegram_id=telegram_id if telegram_id is not None else unique_telegram_id(),
+            name="Иван Петров",
+        )
+        await session.commit()
+    return user_id
+
+
+def token_for(user_id: uuid.UUID, **overrides: Any) -> str:
+    """Действительный на момент вызова токен для пользователя (срок 3600 секунд)."""
+    arguments: dict[str, Any] = {
+        "secret": TEST_JWT_SECRET,
+        "expires_seconds": 3600,
+        "now": int(time.time()),
+    }
+    arguments.update(overrides)
+    return create_access_token(user_id, **arguments)
+
+
+# Имена случаев, в которых защищённый маршрут обязан ответить 401 (см. `rejected_requests`).
+REJECTED_REQUESTS = [
+    "no-header",
+    "bearer-without-value",
+    "basic-scheme",
+    "garbage",
+    "altered-signature",
+    "another-key",
+    "development-key",
+    "expired",
+    "unknown-user",
+]
+
+
+def rejected_requests(valid: str, user_id: uuid.UUID) -> dict[str, dict[str, str] | None]:
+    """Запросы к защищённому маршруту, которые обязаны получить 401: имя случая → заголовки."""
+    now = int(time.time())
+    return {
+        "no-header": None,
+        "bearer-without-value": {"Authorization": "Bearer"},
+        "basic-scheme": {"Authorization": "Basic aXY6MTIzNDU2"},
+        "garbage": {"Authorization": "Bearer not-a-token"},
+        "altered-signature": bearer_headers(tamper_signature(valid)),
+        "another-key": bearer_headers(token_for(user_id, secret=ANOTHER_JWT_SECRET)),
+        "development-key": bearer_headers(token_for(user_id, secret=DEV_JWT_SECRET)),
+        "expired": bearer_headers(token_for(user_id, now=now - 7200, expires_seconds=3600)),
+        "unknown-user": bearer_headers(token_for(uuid.uuid4())),
+    }

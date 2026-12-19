@@ -1,23 +1,20 @@
 """Тесты `GET /api/me` — сценарии требований о токене доступа и текущем пользователе."""
 
 import json
-import time
-import uuid
-from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import delete
 
-from app.core.config import DEV_JWT_SECRET
-from app.core.security import create_access_token
-from app.models.user import User, upsert_user
-from tests.helpers import TEST_JWT_SECRET, app_session
+from app.models.user import User
+from tests.helpers import app_session
 from tests.telegram import (
-    ANOTHER_JWT_SECRET,
+    REJECTED_REQUESTS,
     bearer_headers,
-    tamper_signature,
+    make_user,
+    rejected_requests,
+    token_for,
     unique_telegram_id,
 )
 
@@ -27,56 +24,6 @@ UNAUTHORIZED_BODY = {"detail": "Недействительный или прос
 UNAUTHORIZED_CONTENT = json.dumps(
     UNAUTHORIZED_BODY, ensure_ascii=False, separators=(",", ":")
 ).encode()
-REJECTED_REQUESTS = [
-    "no-header",
-    "bearer-without-value",
-    "basic-scheme",
-    "garbage",
-    "altered-signature",
-    "another-key",
-    "development-key",
-    "expired",
-    "unknown-user",
-]
-
-
-async def make_user(app: FastAPI, telegram_id: int | None = None) -> uuid.UUID:
-    """Создаёт пользователя прямо в базе и возвращает его `id`."""
-    async with app_session(app) as session:
-        user_id = await upsert_user(
-            session,
-            telegram_id=telegram_id if telegram_id is not None else unique_telegram_id(),
-            name="Иван Петров",
-        )
-        await session.commit()
-    return user_id
-
-
-def token_for(user_id: uuid.UUID, **overrides: Any) -> str:
-    """Действительный на момент вызова токен для пользователя (срок 3600 секунд)."""
-    arguments: dict[str, Any] = {
-        "secret": TEST_JWT_SECRET,
-        "expires_seconds": 3600,
-        "now": int(time.time()),
-    }
-    arguments.update(overrides)
-    return create_access_token(user_id, **arguments)
-
-
-def rejected_requests(valid: str, user_id: uuid.UUID) -> dict[str, dict[str, str] | None]:
-    """Запросы к `/api/me`, которые обязаны получить 401: имя случая → заголовки."""
-    now = int(time.time())
-    return {
-        "no-header": None,
-        "bearer-without-value": {"Authorization": "Bearer"},
-        "basic-scheme": {"Authorization": "Basic aXY6MTIzNDU2"},
-        "garbage": {"Authorization": "Bearer not-a-token"},
-        "altered-signature": bearer_headers(tamper_signature(valid)),
-        "another-key": bearer_headers(token_for(user_id, secret=ANOTHER_JWT_SECRET)),
-        "development-key": bearer_headers(token_for(user_id, secret=DEV_JWT_SECRET)),
-        "expired": bearer_headers(token_for(user_id, now=now - 7200, expires_seconds=3600)),
-        "unknown-user": bearer_headers(token_for(uuid.uuid4())),
-    }
 
 
 async def test_valid_token_returns_the_user(app: FastAPI, client: httpx.AsyncClient) -> None:
