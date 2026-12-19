@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -22,7 +23,7 @@ from app.core.openapi import (
 from app.core.openapi import check_openapi as check_contract
 from app.core.openapi import export_openapi as export_contract
 from app.main import APP_TITLE, create_app
-from tests.helpers import make_test_settings
+from tests.helpers import child_environment, make_test_settings
 
 
 def export_to(path: Path) -> str:
@@ -345,8 +346,8 @@ from app.api.router import API_PREFIX
 from app.main import create_app as create_real_app
 
 
-def create_app_with_new_endpoint():
-    app = create_real_app()
+def create_app_with_new_endpoint(settings=None):
+    app = create_real_app(settings)
     router = APIRouter()
 
     @router.get("/changed-without-export")
@@ -361,16 +362,39 @@ cli.create_app = create_app_with_new_endpoint
 raise SystemExit(cli.check_openapi())
 """
 
+# Команда экспорта с перенаправленным файлом контракта: настоящая точка входа пишет
+# в `apps/api/openapi.json`, а тест не должен трогать файл в репозитории.
+EXPORT_CLI = """
+import sys
+from pathlib import Path
 
-def run_cli(source: str | None, cwd: Path) -> subprocess.CompletedProcess[str]:
+from app import cli
+from app.core import openapi
+
+openapi.OPENAPI_FILE = Path(sys.argv[1])
+raise SystemExit(cli.export_openapi())
+"""
+
+
+def run_cli(
+    source: str | None,
+    cwd: Path,
+    env: Mapping[str, str] | None = None,
+    *args: str,
+) -> subprocess.CompletedProcess[str]:
     """Запускает настоящую консольную команду `api-check-openapi` (или её эквивалент
     с подменённым приложением) отдельным процессом и возвращает код выхода."""
     command = (
         [str(Path(sys.executable).parent / "api-check-openapi")]
         if source is None
-        else [sys.executable, "-c", source]
+        else [sys.executable, "-c", source, *args]
     )
-    return subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False)
+    return subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, check=False)
+
+
+def environment_unfit_for_serving() -> dict[str, str]:
+    """Окружение, с которым сервис не запускается: `APP_ENV=prod` без `CORS_ORIGINS`."""
+    return child_environment(APP_ENV="prod")
 
 
 def test_check_cli_exits_zero_when_contract_is_in_sync(tmp_path: Path) -> None:
@@ -380,6 +404,25 @@ def test_check_cli_exits_zero_when_contract_is_in_sync(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert "Контракт API актуален" in result.stdout
+
+
+def test_check_cli_succeeds_in_environment_unfit_for_serving(tmp_path: Path) -> None:
+    """`APP_ENV=prod pnpm openapi:check`: команда собирает приложение с нейтральными
+    настройками, поэтому окружение, с которым сервис не запускается, ей не мешает."""
+    result = run_cli(None, tmp_path, environment_unfit_for_serving())
+
+    assert result.returncode == 0, result.stderr
+    assert "Контракт API актуален" in result.stdout
+
+
+def test_export_cli_succeeds_in_environment_unfit_for_serving(tmp_path: Path) -> None:
+    """`APP_ENV=prod pnpm openapi:export`: экспорт пишет тот же контракт, что и обычно."""
+    path = tmp_path / "openapi.json"
+
+    result = run_cli(EXPORT_CLI, tmp_path, environment_unfit_for_serving(), str(path))
+
+    assert result.returncode == 0, result.stderr
+    assert path.read_bytes() == OPENAPI_FILE.read_bytes()
 
 
 def test_check_cli_exits_non_zero_when_endpoint_changed_without_export(tmp_path: Path) -> None:

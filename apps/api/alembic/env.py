@@ -3,9 +3,11 @@
 import asyncio
 from logging.config import fileConfig
 
-from sqlalchemy import pool
+from sqlalchemy import event, pool
 from sqlalchemy.engine import Connection
-from sqlalchemy.ext.asyncio import async_engine_from_config
+from sqlalchemy.engine.interfaces import DBAPIConnection
+from sqlalchemy.ext.asyncio import AsyncEngine, async_engine_from_config
+from sqlalchemy.pool import ConnectionPoolEntry
 
 from alembic import context
 from app.core.config import Settings
@@ -49,10 +51,44 @@ def run_migrations_offline() -> None:
 def do_run_migrations(connection: Connection) -> None:
     # SQLite не умеет менять колонки и ограничения через ALTER: автогенерация
     # выдаёт пакетные операции (op.batch_alter_table) — таблица пересоздаётся.
-    context.configure(connection=connection, target_metadata=target_metadata, render_as_batch=True)
+    # `transactional_ddl` — миграции выполняются в одной транзакции (см.
+    # `enable_sqlite_transactional_ddl`): без флага Alembic для SQLite не открывает
+    # транзакцию вокруг DDL, и созданная в транзакции драйвера схема откатывалась бы
+    # вместо фиксации.
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        render_as_batch=True,
+        transactional_ddl=True,
+    )
 
     with context.begin_transaction():
         context.run_migrations()
+
+
+def enable_sqlite_transactional_ddl(engine: AsyncEngine) -> None:
+    """Миграции SQLite выполняются в транзакции целиком: неудачная откатывается вся.
+
+    Драйвер сам не открывает транзакцию перед DDL (`CREATE`, `ALTER`, `DROP`), и такие
+    операторы фиксируются сразу. Неудачная миграция оставляла бы базу наполовину
+    изменённой — например, с таблицей `_alembic_tmp_*` после пакетной операции, — и
+    каждый следующий запуск падал бы на остатках. Рецепт из документации SQLAlchemy
+    («Serializable isolation / Savepoints / Transactional DDL»): драйвер перестаёт
+    открывать транзакцию сам, а `BEGIN` отправляется перед первым оператором каждой
+    транзакции; `COMMIT` и `ROLLBACK` драйвер выполняет как обычно.
+    """
+    if engine.dialect.name != "sqlite":
+        return
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _disable_automatic_begin(
+        dbapi_connection: DBAPIConnection, _connection_record: ConnectionPoolEntry
+    ) -> None:
+        dbapi_connection.isolation_level = None
+
+    @event.listens_for(engine.sync_engine, "begin")
+    def _begin_explicitly(connection: Connection) -> None:
+        connection.exec_driver_sql("BEGIN")
 
 
 async def run_async_migrations() -> None:
@@ -62,6 +98,8 @@ async def run_async_migrations() -> None:
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
+    # Только движок миграций: приложение работает с базей в обычном режиме драйвера.
+    enable_sqlite_transactional_ddl(connectable)
 
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

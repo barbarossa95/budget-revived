@@ -2,8 +2,10 @@
 
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import parse_qsl
 
 from pydantic import BeforeValidator, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -23,8 +25,9 @@ DEFAULT_DATABASE_URL = "sqlite+aiosqlite:///./data/app.db"
 DEFAULT_CORS_ORIGINS = "http://localhost:5173"
 
 # Допустимый источник CORS: схема, хост и необязательный порт — без пути, параметров,
-# подстановочных знаков и `null`.
-ORIGIN_PATTERN = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]+(:[0-9]+)?", re.ASCII)
+# подстановочных знаков и `null`. Схема и хост регистронезависимы: флаг `re.IGNORECASE`
+# нужен только схеме (хост и так допускает оба регистра).
+ORIGIN_PATTERN = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]+(:[0-9]+)?", re.ASCII | re.IGNORECASE)
 
 
 def _parse_origins(value: object) -> object:
@@ -44,18 +47,42 @@ def _normalize_log_level(value: object) -> object:
     return value.strip().upper() if isinstance(value, str) else value
 
 
+def _normalize_origin(origin: str) -> str:
+    """Схему и хост приводит к нижнему регистру: так источник присылает браузер.
+
+    Middleware CORS сравнивает источник из запроса со строкой из списка, поэтому
+    `http://LocalHost:5173` без нормализации никогда бы не совпал с `Origin`.
+    Порт состоит только из цифр и от регистра не зависит.
+    """
+    return origin.lower()
+
+
+def is_memory_database(database: str, query: Mapping[str, str | tuple[str, ...]]) -> bool:
+    """`True` для базы SQLite в памяти: `:memory:`, `file::memory:` или `file:` с `mode=memory`."""
+    if not database.startswith("file:"):
+        return database == ":memory:"
+    path, _, embedded_query = database[5:].partition("?")
+    parameters = (*parse_qsl(embedded_query), *query.items())
+    return path == ":memory:" or ("mode", "memory") in parameters
+
+
 def anchor_sqlite_path(url: str) -> str:
     """Относительный путь файла SQLite отсчитывает от `apps/api`, а не от текущего каталога.
 
-    Абсолютные пути, `:memory:`, пустой адрес и адреса других СУБД не меняются.
-    Адрес, который не удалось разобрать, тоже: ошибка в нём покажется при создании движка.
+    Абсолютные пути, адреса базы в памяти (`:memory:`, `file::memory:…`, `…?mode=memory`),
+    пустой адрес и адреса других СУБД не меняются. Адрес, который не удалось разобрать,
+    тоже: ошибка в нём покажется при создании движка.
     """
     try:
         parsed = make_url(url)
     except ArgumentError:
         return url
     database = parsed.database
-    if parsed.get_backend_name() != "sqlite" or not database or database == ":memory:":
+    if (
+        parsed.get_backend_name() != "sqlite"
+        or not database
+        or is_memory_database(database, parsed.query)
+    ):
         return url
     # Адрес вида `file:путь?параметры` SQLite тоже разбирает относительно текущего каталога.
     prefix, location = ("file:", database[5:]) if database.startswith("file:") else ("", database)
@@ -87,7 +114,11 @@ class Settings(BaseSettings):
     @field_validator("cors_origins")
     @classmethod
     def _validate_origins(cls, origins: list[str] | None) -> list[str] | None:
-        """Источник с путём, `*` или без схемы — ошибка запуска, а не «разрешить всем»."""
+        """Источник с путём, `*` или без схемы — ошибка запуска, а не «разрешить всем».
+
+        Прошедшие проверку источники нормализуются: схема и хост — в нижнем регистре,
+        как в заголовке `Origin`, с которым их сравнивает middleware.
+        """
         invalid = [origin for origin in origins or [] if not ORIGIN_PATTERN.fullmatch(origin)]
         if invalid:
             raise ValueError(
@@ -95,22 +126,50 @@ class Settings(BaseSettings):
                 f"Укажите схему и хост с необязательным портом (например {DEFAULT_CORS_ORIGINS}) "
                 "без пути, параметров и подстановочных знаков."
             )
-        return origins
+        return [_normalize_origin(origin) for origin in origins] if origins is not None else None
 
     @property
     def effective_cors_origins(self) -> list[str]:
-        """Источники CORS с учётом значения по умолчанию.
+        """Источники CORS, с которыми настраивается middleware.
 
         Если `CORS_ORIGINS` не задан: в `dev` и `test` разрешён dev-сервер Vite по
-        умолчанию, а в `prod` это ошибка запуска — прод-источники задаются явно.
+        умолчанию, в `prod` — пустой список: с такой настройкой сервис не запускается
+        (проверяет `validate_for_startup`), а до запуска CORS закрыт.
         Явный пустой список CORS выключает (запросы из других источников не разрешаются).
         """
         if self.cors_origins is not None:
             return self.cors_origins
         if self.app_env == "prod":
+            return []
+        return [DEFAULT_CORS_ORIGINS]
+
+    def validate_for_startup(self) -> None:
+        """Проверяет конфигурацию, без которой сервис не запускается.
+
+        Вызывается при старте приложения (lifespan), а не при его сборке: приложение
+        собирают и без запуска — экспорт и проверка контракта — и эти команды не
+        должны зависеть от того, задан ли `CORS_ORIGINS` в окружении.
+        """
+        if self.cors_origins is None and self.app_env == "prod":
             raise ValueError(
                 "CORS_ORIGINS не задан: в prod перечислите разрешённые источники явно, "
                 "например CORS_ORIGINS=https://app.example (или оставьте список пустым, "
                 "чтобы выключить CORS)."
             )
-        return [DEFAULT_CORS_ORIGINS]
+
+
+def tooling_settings() -> Settings:
+    """Настройки, с которыми консольные команды собирают приложение, не запуская его.
+
+    Те же значения, что у приложения в пустом окружении, заданные явно: значения
+    из переменных окружения и `.env` не влияют на результат (аргументы конструктора
+    старше всех остальных источников). Команды контракта (экспорт и проверка) поэтому
+    работают при любых настройках — в том числе при `prod` без `CORS_ORIGINS`, с
+    которыми сервис не запускается; сам контракт от настроек не зависит.
+    """
+    return Settings(
+        app_env="dev",
+        database_url=DEFAULT_DATABASE_URL,
+        cors_origins=None,
+        log_level="INFO",
+    )

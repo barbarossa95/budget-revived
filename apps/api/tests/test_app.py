@@ -158,6 +158,9 @@ def cors_origins_of(app: FastAPI) -> list[str]:
         ("dev", [PROD_ORIGIN], [PROD_ORIGIN]),
         ("prod", [PROD_ORIGIN], [PROD_ORIGIN]),
         ("prod", [], []),
+        # В prod без CORS_ORIGINS сервис не запускается (см. tests/test_serving.py);
+        # собранное приложение при этом закрыто для всех источников.
+        ("prod", None, []),
     ],
 )
 def test_middleware_only_receives_explicit_or_dev_origins(
@@ -167,6 +170,17 @@ def test_middleware_only_receives_explicit_or_dev_origins(
     app = create_app(make_test_settings(app_env=app_env, cors_origins=cors_origins))
 
     assert cors_origins_of(app) == expected
+
+
+async def test_configured_origin_matches_browser_origin_regardless_of_letter_case() -> None:
+    """Источник, записанный с заглавными буквами (`http://LocalHost:5173`), совпадает
+    с тем, что присылает браузер (`http://localhost:5173`)."""
+    app = make_app(cors_origins=["HTTP://LocalHost:5173", "https://App.Example"])
+
+    for origin in (ALLOWED_ORIGIN, "https://app.example"):
+        response = await get(app, f"{API_PREFIX}/docs", {"Origin": origin})
+        assert response.headers["access-control-allow-origin"] == origin, origin
+        assert (await preflight(app, origin)).headers["access-control-allow-origin"] == origin
 
 
 async def test_unset_origins_in_dev_allow_only_vite_default() -> None:

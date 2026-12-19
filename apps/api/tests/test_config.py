@@ -9,7 +9,14 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 from app.core import config
-from app.core.config import API_DIR, DEFAULT_CORS_ORIGINS, Settings, anchor_sqlite_path
+from app.core.config import (
+    API_DIR,
+    DEFAULT_CORS_ORIGINS,
+    Settings,
+    anchor_sqlite_path,
+    tooling_settings,
+)
+from app.core.db import Database
 from app.main import create_app
 from tests.helpers import app_session, load_settings, running, sqlite_url
 
@@ -30,7 +37,6 @@ INVALID_ORIGINS = [
     ("app.example", "'app.example'"),
     ("localhost:5173", "'localhost:5173'"),
     ("ftp://app.example", "'ftp://app.example'"),
-    ("HTTPS://app.example", "'HTTPS://app.example'"),
     ("https://user@app.example", "'https://user@app.example'"),
 ]
 VALID_ORIGINS = [
@@ -41,6 +47,26 @@ VALID_ORIGINS = [
     "http://[::1]:5173",
     "http://[fd00::1]",
 ]
+# Схема и хост регистронезависимы: источник приводится к тому виду, в котором его
+# присылает браузер. Порт не меняется.
+NORMALIZED_ORIGINS = [
+    ("http://LocalHost:5173", "http://localhost:5173"),
+    ("HTTP://localhost:5173", "http://localhost:5173"),
+    ("HTTPS://app.example", "https://app.example"),
+    ("https://APP.Example:8443", "https://app.example:8443"),
+    ("http://[FD00::1]:5173", "http://[fd00::1]:5173"),
+]
+# Адреса базы в памяти в виде URI SQLite. Параметр `uri=true` обязателен: без него
+# драйвер считает всё имя именем файла.
+SHARED_MEMORY_URL = "sqlite+aiosqlite:///file::memory:?cache=shared&uri=true"
+IN_MEMORY_URLS = [
+    SHARED_MEMORY_URL,
+    "sqlite+aiosqlite:///file:app.db?mode=memory&uri=true",
+    "sqlite+aiosqlite:///file:app.db?mode=memory&cache=shared&uri=true",
+]
+# Без `uri=true` драйвер не трактует адрес как URI, но и пути, который стоило бы
+# привязывать к `apps/api`, в нём нет — он тоже остаётся без изменений.
+UNCHANGED_IN_MEMORY_URLS = ["sqlite+aiosqlite:///file::memory:", *IN_MEMORY_URLS]
 
 
 @pytest.fixture(autouse=True)
@@ -115,6 +141,35 @@ def test_other_database_urls_are_left_unchanged(url: str) -> None:
     assert anchor_sqlite_path(url) == url
 
 
+@pytest.mark.parametrize("url", UNCHANGED_IN_MEMORY_URLS, ids=UNCHANGED_IN_MEMORY_URLS)
+def test_in_memory_urls_are_left_unchanged(url: str) -> None:
+    """У базы в памяти нет пути: привязка к `apps/api` превратила бы её в файл
+    (`file::memory:` становился файлом `…/apps/api/:memory:`)."""
+    assert anchor_sqlite_path(url) == url
+    assert make_settings(database_url=url).database_url == url
+
+
+async def test_in_memory_url_stays_in_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Подключение по адресу `file::memory:` открывает базу в памяти, а не файл
+    `…/apps/api/:memory:`. Для адресов с `mode=memory` достаточно предыдущей проверки:
+    база в памяти и там, менялось только её имя."""
+    monkeypatch.chdir(tmp_path)
+
+    database = Database(make_settings(database_url=SHARED_MEMORY_URL).database_url)
+    try:
+        async with database.engine.connect() as connection:
+            databases = (await connection.execute(text("PRAGMA database_list"))).all()
+    finally:
+        await database.dispose()
+
+    # У базы в памяти `PRAGMA database_list` показывает пустой путь к файлу.
+    assert databases == [(0, "main", "")]
+    assert not (API_DIR / ":memory:").exists()
+    assert not (API_DIR / "app.db").exists()
+
+
 def test_environment_database_path_is_anchored_too(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///./data/app.db")
 
@@ -166,6 +221,18 @@ def test_valid_origin_is_accepted(origin: str) -> None:
     assert settings.effective_cors_origins == [origin]
 
 
+@pytest.mark.parametrize(
+    ("origin", "normalized"), NORMALIZED_ORIGINS, ids=[origin for origin, _ in NORMALIZED_ORIGINS]
+)
+def test_origin_scheme_and_host_are_lowercased(origin: str, normalized: str) -> None:
+    """Браузер присылает источник с нижним регистром схемы и хоста, а middleware
+    сравнивает строки: `http://LocalHost:5173` должен превратиться в `http://localhost:5173`."""
+    settings = make_settings(cors_origins=origin)
+
+    assert settings.cors_origins == [normalized]
+    assert settings.effective_cors_origins == [normalized]
+
+
 def test_environment_overrides_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_ENV", "prod")
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:////tmp/other.db")
@@ -204,11 +271,48 @@ def test_unset_cors_origins_falls_back_to_dev_server_origin(app_env: str) -> Non
     assert settings.effective_cors_origins == [DEFAULT_CORS_ORIGINS]
 
 
-def test_prod_without_cors_origins_fails_startup() -> None:
-    settings = make_settings(app_env="prod")
+async def test_prod_without_cors_origins_fails_startup() -> None:
+    """`prod` без `CORS_ORIGINS`: приложение собирается, но сервис не запускается.
+
+    Сборка отдельно от запуска: приложение собирают и без запуска (экспорт и проверка
+    контракта), поэтому эта ошибка относится к запуску (lifespan), а не к сборке.
+    """
+    settings = make_settings(app_env="prod", database_url="sqlite+aiosqlite:///:memory:")
+
+    app = create_app(settings)
 
     with pytest.raises(ValueError, match="CORS_ORIGINS"):
-        create_app(settings)
+        async with running(app):
+            pass
+    # Проверка выполняется до остального старта: движок базы не создаётся.
+    assert not hasattr(app.state, "database")
+
+
+def test_tooling_settings_are_the_settings_of_an_empty_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Команды контракта собирают приложение с теми же настройками, что у сервиса
+    в пустом окружении, — что бы ни было в переменных окружения и в `.env`."""
+    empty_environment = make_settings()
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "APP_ENV=prod\nDATABASE_URL=sqlite+aiosqlite:///:memory:\n"
+        "CORS_ORIGINS=https://app.example\nLOG_LEVEL=DEBUG\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(Settings.model_config, "env_file", env_file)
+    monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+
+    settings = tooling_settings()
+
+    assert settings == empty_environment
+    assert settings.app_env == "dev"
+    assert settings.effective_cors_origins == [DEFAULT_CORS_ORIGINS]
+    assert settings.log_level == "INFO"
+    # Каждое поле задано явно: у переменных окружения нет шанса на него повлиять.
+    assert set(settings.model_fields_set) == set(Settings.model_fields)
 
 
 def test_prod_accepts_explicit_origins() -> None:

@@ -57,6 +57,18 @@ def sqlite_url(path: Path) -> str:
     return f"sqlite+aiosqlite:///{path}"
 
 
+def child_environment(**variables: str) -> dict[str, str]:
+    """Окружение дочернего процесса: как у теста, но с заданными переменными приложения.
+
+    `CORS_ORIGINS` не наследуется: проверки запуска и команд без этой переменной
+    не должны зависеть от оболочки, в которой запущен pytest.
+    """
+    environment = dict(os.environ)
+    environment.pop("CORS_ORIGINS", None)
+    environment.update(variables)
+    return environment
+
+
 def alembic_environment(database_url: str, env: Mapping[str, str] | None = None) -> dict[str, str]:
     """Окружение дочернего процесса с командой Alembic.
 

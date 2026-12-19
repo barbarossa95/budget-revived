@@ -94,8 +94,8 @@ uv run --directory apps/api alembic revision --autogenerate -m "тема"  # с�
 | -------------------- | ------------------------------------------------------------------------- |
 | `pnpm lint`          | ruff: линтер и проверка форматирования                                    |
 | `pnpm typecheck`     | mypy: строгий режим для `app/`                                            |
-| `pnpm test`          | pytest: тесты API на временной файловой SQLite с применёнными миграциями |
-| `pnpm openapi:check` | Сверяет `apps/api/openapi.json` со спецификацией, генерируемой из кода   |
+| `pnpm test`          | pytest: тесты API на временной файловой SQLite с применёнными миграциями  |
+| `pnpm openapi:check` | Сверяет `apps/api/openapi.json` со спецификацией, генерируемой из кода    |
 | `pnpm check`         | Всё перечисленное подряд — единая команда локальной проверки и будущей CI |
 
 Скрипты запускают uv с флагом `--locked`: если `uv.lock` не соответствует `pyproject.toml`,

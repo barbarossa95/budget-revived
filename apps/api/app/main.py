@@ -59,15 +59,23 @@ async def unhandled_exception_handler(request: Request, exception: Exception) ->
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Собирает приложение с заданными настройками (по умолчанию — из окружения).
 
-    Ошибки конфигурации (недопустимый источник CORS, в `prod` не задан `CORS_ORIGINS`)
-    прерывают сборку: сервис не запускается с небезопасными настройками.
+    Сборка не проверяет, пригодны ли настройки для запуска сервиса: приложение
+    собирают и без запуска (экспорт и проверка контракта). Настройки, с которыми
+    сервис не должен работать (в `prod` не задан `CORS_ORIGINS`), отвергаются
+    при старте — в lifespan.
     """
     settings = settings if settings is not None else Settings()
     _configure_logging(settings.log_level)
-    cors_origins = settings.effective_cors_origins
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        try:
+            settings.validate_for_startup()
+        except ValueError as error:
+            # Сервер сообщил бы только о неудачном старте и напечатал бы трейсбек;
+            # причина должна быть видна отдельной строкой.
+            logger.error("Запуск остановлен: %s", error)
+            raise
         restrict_created_files()
         database = Database(settings.database_url)
         app.state.database = database
@@ -91,7 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=cors_origins,
+        allow_origins=settings.effective_cors_origins,
         allow_methods=["*"],
         allow_headers=["*"],
     )
