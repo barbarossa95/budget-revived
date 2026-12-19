@@ -9,6 +9,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.core.security import MAX_TELEGRAM_ID
+from app.models.user import MAX_NAME_LENGTH
+
 # Имя схемы авторизации по RFC 6750 — не секрет, поэтому вынесено в константу с типом.
 BEARER: Literal["Bearer"] = "Bearer"
 
@@ -54,5 +57,9 @@ class TelegramLoginRequest(BaseModel):
 class DevLoginRequest(BaseModel):
     """Тело заглушки входа для разработки: пользователь задаётся идентификатором Telegram."""
 
-    telegram_id: int = Field(gt=0)
-    name: str | None = Field(default=None, min_length=1, max_length=255)
+    # Строго целое число (не логическое значение, не дробное, не строка) в диапазоне
+    # колонки базы: значения вне его переполняли бы 64-битное целое SQLite — 500 вместо 422.
+    telegram_id: int = Field(gt=0, le=MAX_TELEGRAM_ID, strict=True)
+    # Предел — ширина колонки `users.name`. Строку с одиноким суррогатом (`"\ud800"` в JSON)
+    # отбрасывает сам pydantic: её невозможно закодировать в UTF-8, то есть сохранить.
+    name: str | None = Field(default=None, min_length=1, max_length=MAX_NAME_LENGTH)

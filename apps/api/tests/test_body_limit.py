@@ -156,6 +156,22 @@ async def test_body_over_limit_on_unknown_path_is_refused_before_routing() -> No
     assert response.headers["access-control-allow-origin"] == DEFAULT_CORS_ORIGINS[0]
 
 
+async def test_streamed_body_over_limit_on_unknown_path_is_not_read() -> None:
+    """Сценарий «Потоковое тело на пути без чтения» (несуществующий путь): без
+    `Content-Length` предел срабатывает только при чтении тела, а несуществующий
+    маршрут его не читает — 404, а не 413."""
+    async with echo_client() as (_, client):
+        response = await client.post(
+            f"{API_PREFIX}/missing",
+            content=in_chunks(json_body(MAX_REQUEST_BODY_BYTES + 1)),
+            headers=echo_headers(),
+        )
+
+    assert "content-length" not in response.request.headers
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Not Found"}
+
+
 async def test_body_over_limit_from_unknown_origin_gets_no_cors_headers() -> None:
     """Ответ 413 проходит через CORS, как любой другой: постороннему источнику заголовков нет."""
     async with echo_client() as (_, client):

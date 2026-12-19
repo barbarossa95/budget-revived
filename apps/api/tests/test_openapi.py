@@ -25,6 +25,7 @@ from app.core.openapi import (
 from app.core.openapi import check_openapi as check_contract
 from app.core.openapi import export_openapi as export_contract
 from app.core.request_limits import REQUEST_TOO_LARGE_DETAIL
+from app.core.security import MAX_TELEGRAM_ID
 from app.main import APP_TITLE, create_app
 from tests.helpers import child_environment, make_test_settings
 
@@ -342,9 +343,12 @@ def test_contract_contains_authentication_schemas() -> None:
         "title": "Init Data",
     }
     assert schema_of(contract, "DevLoginRequest")["required"] == ["telegram_id"]
+    # Границы чисел FastAPI записывает в контракт как числа с плавающей точкой: наибольшее
+    # 64-битное целое (2^63 − 1) в них не представимо и округляется до 2^63.
     assert schema_of(contract, "DevLoginRequest")["properties"]["telegram_id"] == {
         "type": "integer",
         "exclusiveMinimum": 0.0,
+        "maximum": float(MAX_TELEGRAM_ID),
         "title": "Telegram Id",
     }
     assert schema_of(contract, "DevLoginRequest")["properties"]["name"] == {

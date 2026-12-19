@@ -12,6 +12,7 @@ import secrets
 import time
 from collections.abc import Mapping, Sequence
 from random import SystemRandom
+from typing import Any
 from urllib.parse import parse_qsl, urlencode
 
 import jwt
@@ -159,6 +160,11 @@ def make_token(sub: str, *, secret: str = TEST_JWT_SECRET, issued_at: int, lifet
     return jwt.encode(
         {"sub": sub, "iat": issued_at, "exp": issued_at + lifetime}, secret, algorithm="HS256"
     )
+
+
+def claims_of(token: str, secret: str = TEST_JWT_SECRET) -> dict[str, Any]:
+    """Утверждения токена — напрямую через PyJWT (с проверкой подписи), без кода приложения."""
+    return dict(jwt.decode(token, secret, algorithms=["HS256"]))
 
 
 def unique_telegram_id() -> int:

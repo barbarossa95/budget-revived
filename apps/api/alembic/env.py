@@ -2,7 +2,9 @@
 
 import asyncio
 from logging.config import fileConfig
+from typing import Literal
 
+from alembic.autogenerate.api import AutogenContext
 from sqlalchemy import event, pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine.interfaces import DBAPIConnection
@@ -15,7 +17,7 @@ import app.models  # noqa: F401
 from alembic import context
 from app.core.config import Settings
 from app.core.db import ensure_database_directory, restrict_created_files
-from app.models.base import Base
+from app.models.base import Base, UTCDateTime
 
 # Объект конфигурации Alembic с значениями из используемого ini-файла.
 config = context.config
@@ -36,6 +38,18 @@ ensure_database_directory(settings.database_url)
 target_metadata = Base.metadata
 
 
+def render_item(type_: str, obj: object, autogen_context: AutogenContext) -> str | Literal[False]:
+    """Тип `UTCDateTime` в ревизии записывается его базовым типом `sa.DateTime(timezone=True)`.
+
+    Без этого автогенерация вывела бы `app.models.base.UTCDateTime(...)` без импорта, и
+    ревизия падала бы при применении. В базе это тот же тип: декоратор меняет только
+    преобразование значений в Python, поэтому сравнение с базой расхождений не находит.
+    """
+    if type_ == "type" and isinstance(obj, UTCDateTime):
+        return "sa.DateTime(timezone=True)"
+    return False
+
+
 def run_migrations_offline() -> None:
     """Режим --sql: миграции генерируются в скрипт без подключения к базе."""
     url = config.get_main_option("sqlalchemy.url")
@@ -45,6 +59,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         render_as_batch=True,
+        render_item=render_item,
     )
 
     with context.begin_transaction():
@@ -63,6 +78,7 @@ def do_run_migrations(connection: Connection) -> None:
         target_metadata=target_metadata,
         render_as_batch=True,
         transactional_ddl=True,
+        render_item=render_item,
     )
 
     with context.begin_transaction():

@@ -29,6 +29,7 @@ from tests.telegram import (
     FIXED_VECTOR_TELEGRAM_ID,
     OTHER_BOT_TOKEN,
     add_fields,
+    claims_of,
     field_values,
     make_init_data,
     make_token,
@@ -83,6 +84,9 @@ NON_INTEGER_AUTH_DATES = [
     "-1",
     "Infinity",
 ]
+# `auth_date` длиннее 13 цифр — не Unix-время. Цепочка из 4301 цифры превышает предел
+# преобразования строки в целое в Python (4300 цифр): без границы длины она давала 500.
+OVERLONG_AUTH_DATES = ["1" * 14, "9" * 4301, "9" * 5000]
 
 
 def verify(init_data: str, **overrides: Any) -> TelegramUser:
@@ -334,6 +338,26 @@ def test_non_integer_auth_date_is_rejected(value: str) -> None:
     assert error.code == RejectionReason.INVALID_AUTH_DATE
 
 
+@pytest.mark.parametrize(
+    "value", OVERLONG_AUTH_DATES, ids=["14-digits", "4301-digits", "5000-digits"]
+)
+def test_overlong_auth_date_is_rejected_as_invalid(value: str) -> None:
+    """Сценарий «auth_date непригоден» (длина): больше 13 цифр — отказ с кодом причины,
+    а не внутренняя ошибка преобразования."""
+    error = rejection(signed_vector(auth_date=value))
+
+    assert error.code == RejectionReason.INVALID_AUTH_DATE
+
+
+@pytest.mark.parametrize(
+    "value", ["1700000000", "9999999999999"], ids=["current-time", "13-digits"]
+)
+def test_auth_date_up_to_13_digits_is_parsed(value: str) -> None:
+    """13 цифр (10^13 секунд — XXIII век) — верхняя граница: такое значение разбирается
+    и, будучи датой в будущем, принимается как расхождение часов."""
+    assert verify(signed_vector(auth_date=value)).id == FIXED_VECTOR_TELEGRAM_ID
+
+
 def test_duplicated_auth_date_is_rejected() -> None:
     """Сценарий «auth_date … поле повторяется»: подпись верна, значений два."""
     error = rejection(signed_vector_with_duplicates(("auth_date", "1700000000")))
@@ -463,11 +487,6 @@ def issue(**overrides: Any) -> str:
     return create_access_token(USER_ID, **arguments)
 
 
-def claims_of(token: str) -> dict[str, Any]:
-    """Утверждения токена — напрямую через PyJWT (с проверкой подписи), без кода приложения."""
-    return dict(jwt.decode(token, TEST_JWT_SECRET, algorithms=["HS256"]))
-
-
 def rejected(token: str) -> InvalidTokenError:
     """Вызывает проверку токена и возвращает отказ.
 
@@ -584,14 +603,17 @@ def test_the_same_claims_with_the_right_key_are_accepted() -> None:
     assert decode_access_token(same_claims, secret=TEST_JWT_SECRET) == USER_ID
 
 
-def all_rejected_tokens() -> list[tuple[str, str, str]]:
-    return [(name, token, reason) for name, (token, reason) in rejected_tokens().items()]
+# Набор собирается один раз — при импорте модуля (в момент параметризации): двумя
+# вызовами — для значений и для имён — одни и те же токены создавались бы дважды.
+REJECTED_TOKENS: list[tuple[str, str, str]] = [
+    (name, token, reason) for name, (token, reason) in rejected_tokens().items()
+]
 
 
 @pytest.mark.parametrize(
     ("name", "token", "reason"),
-    all_rejected_tokens(),
-    ids=[name for name, _, _ in all_rejected_tokens()],
+    REJECTED_TOKENS,
+    ids=[name for name, _, _ in REJECTED_TOKENS],
 )
 def test_token_is_rejected(name: str, token: str, reason: str) -> None:
     """Сценарии «Изменённый токен», «Чужой ключ», «Просроченный токен» и остальные

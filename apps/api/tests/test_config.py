@@ -472,6 +472,54 @@ async def test_prod_with_development_key_fails_startup() -> None:
     assert not hasattr(app.state, "database")
 
 
+async def test_prod_with_public_test_key_fails_startup() -> None:
+    """Ключ, которым тесты подписывают токены, опубликован в исходниках вместе с ключом
+    разработки: в `prod` он непригоден так же — токен, подписанный им, может подделать
+    каждый."""
+    app = create_app(settings_fit_for_prod(jwt_secret=TEST_JWT_SECRET))
+
+    with pytest.raises(ValueError) as error:
+        async with running(app):
+            pass
+
+    assert "JWT_SECRET" in str(error.value)
+    assert "тестов" in str(error.value)
+    assert TEST_JWT_SECRET not in str(error.value)
+    assert not hasattr(app.state, "database")
+
+
+@pytest.mark.parametrize("app_env", ["dev", "test", "prod"])
+@pytest.mark.parametrize(
+    "secret",
+    [
+        " " * MIN_JWT_SECRET_LENGTH,
+        "\t" * MIN_JWT_SECRET_LENGTH,
+        f"{TEST_JWT_SECRET} ",
+        f"\n{TEST_JWT_SECRET}",
+        "a" * 40 + "  ",
+    ],
+    ids=["spaces", "tabs", "trailing-space", "leading-newline", "trailing-spaces"],
+)
+async def test_blank_or_untrimmed_jwt_secret_fails_startup_in_any_environment(
+    app_env: str, secret: str
+) -> None:
+    """Ключ из одних пробелов или с пробелами по краям — почти наверняка ошибка конфигурации
+    (случайные ключи пробелов не содержат), поэтому он отвергается в любом окружении:
+    молча обрезать пробелы нельзя — ключом стал бы не тот, что задан."""
+    app = create_app(settings_fit_for_prod(app_env=app_env, jwt_secret=secret))
+
+    with pytest.raises(ValueError) as error:
+        async with running(app):
+            pass
+
+    message = str(error.value)
+    assert "JWT_SECRET" in message
+    assert "пробел" in message
+    if secret.strip():  # сам ключ в сообщении отсутствует
+        assert secret.strip() not in message
+    assert not hasattr(app.state, "database")
+
+
 async def test_prod_without_bot_token_fails_startup() -> None:
     """Сценарий «prod без токена бота»: запуск прерывается, причина называет переменную."""
     app = create_app(settings_fit_for_prod(telegram_bot_token=None))
@@ -481,6 +529,24 @@ async def test_prod_without_bot_token_fails_startup() -> None:
             pass
 
     assert "TELEGRAM_BOT_TOKEN не задан" in str(error.value)
+    assert not hasattr(app.state, "database")
+
+
+@pytest.mark.parametrize("app_env", ["dev", "test"])
+async def test_bot_token_without_jwt_secret_fails_startup_outside_prod(app_env: str) -> None:
+    """Сценарий «Токен бота без ключа вне prod»: с токеном бота вход по Telegram настоящий,
+    и без `JWT_SECRET` сервис не запускается ни в каком окружении — иначе (при `APP_ENV`
+    по умолчанию `dev`) настоящий вход подписывался бы открытым ключом разработки."""
+    app = create_app(settings_fit_for_prod(app_env=app_env, jwt_secret=None))
+
+    with pytest.raises(ValueError) as error:
+        async with running(app):
+            pass
+
+    message = str(error.value)
+    assert "JWT_SECRET" in message
+    assert "TELEGRAM_BOT_TOKEN" in message
+    assert TEST_BOT_TOKEN not in message
     assert not hasattr(app.state, "database")
 
 
@@ -552,10 +618,13 @@ def startup_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
 async def test_startup_without_jwt_secret_warns_once(
     app_env: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Сценарий «dev без секрета» (предупреждение): о работе с открытым ключом разработки
-    при старте пишется ровно одна строка WARNING с именем переменной. В `prod` без секрета
+    """Сценарий «dev без секрета» (предупреждение): без `JWT_SECRET` (и без токена бота —
+    с ним сервис без секрета не запускается) о работе с открытым ключом разработки при
+    старте пишется ровно одна строка WARNING с именем переменной. В `prod` без секрета
     сервис не запускается вовсе (см. `test_prod_without_jwt_secret_fails_startup`)."""
-    app = create_app(settings_fit_for_prod(app_env=app_env, jwt_secret=None))
+    app = create_app(
+        settings_fit_for_prod(app_env=app_env, jwt_secret=None, telegram_bot_token=None)
+    )
 
     with caplog.at_level(logging.WARNING, logger="app.main"):
         async with running(app):

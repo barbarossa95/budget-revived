@@ -17,7 +17,7 @@ import pytest
 
 from app.api.router import API_PREFIX
 from app.core.config import DEV_JWT_SECRET
-from tests.helpers import API_DIR, TEST_BOT_TOKEN, child_environment, sqlite_url
+from tests.helpers import API_DIR, TEST_BOT_TOKEN, TEST_JWT_SECRET, child_environment, sqlite_url
 
 HOST = "127.0.0.1"
 STARTUP_TIMEOUT_SECONDS = 30.0
@@ -117,6 +117,21 @@ def unfit_prod_auth_settings() -> dict[str, tuple[dict[str, str], str, str | Non
             "JWT_SECRET совпадает с открытым ключом разработки",
             DEV_JWT_SECRET,
         ),
+        "test-key": (
+            {"JWT_SECRET": TEST_JWT_SECRET},
+            "JWT_SECRET совпадает с открытым ключом разработки или тестов",
+            TEST_JWT_SECRET,
+        ),
+        "spaces-instead-of-secret": (
+            {"JWT_SECRET": " " * 32},
+            "JWT_SECRET состоит только из пробелов",
+            None,
+        ),
+        "secret-with-trailing-space": (
+            {"JWT_SECRET": f"{jwt_secret} "},
+            "задан с пробелами по краям",
+            jwt_secret,
+        ),
         "without-bot-token": ({"JWT_SECRET": jwt_secret}, "TELEGRAM_BOT_TOKEN не задан", None),
         "malformed-bot-token": (
             {"JWT_SECRET": jwt_secret, "TELEGRAM_BOT_TOKEN": malformed},
@@ -134,9 +149,9 @@ def unfit_prod_auth_settings() -> dict[str, tuple[dict[str, str], str, str | Non
 def test_server_refuses_to_start_in_prod_with_unfit_auth_settings(
     tmp_path: Path, variables: dict[str, str], reason: str, hidden_value: str | None
 ) -> None:
-    """Сценарии «prod без секрета», «prod с коротким секретом», «prod без токена бота»
-    и токен бота неверного формата: сервер называет переменную, не раскрывает значение
-    и не начинает обслуживать запросы."""
+    """Сценарии «prod без секрета», «prod с коротким секретом», «prod с непригодным
+    секретом», «prod без токена бота» и токен бота неверного формата: сервер называет
+    переменную, не раскрывает значение и не начинает обслуживать запросы."""
     database_file = tmp_path / "data" / "app.db"
 
     result = run_server_until_exit(database_file, **variables)
@@ -150,6 +165,36 @@ def test_server_refuses_to_start_in_prod_with_unfit_auth_settings(
     output = result.stdout + result.stderr
     if hidden_value is not None:
         assert hidden_value not in output
+    # Причина обнаружена до остального старта: база не создана.
+    assert not database_file.parent.exists()
+
+
+def test_server_refuses_to_start_with_bot_token_but_without_jwt_secret_outside_prod(
+    tmp_path: Path,
+) -> None:
+    """Сценарий «Токен бота без ключа вне prod»: `APP_ENV=dev` (умолчание) и `TELEGRAM_BOT_TOKEN`
+    без `JWT_SECRET` — настоящий вход по Telegram нельзя подписывать открытым ключом
+    разработки, поэтому сервер называет обе переменные и не начинает обслуживать запросы."""
+    database_file = tmp_path / "data" / "app.db"
+    result = subprocess.run(
+        server_command(free_port()),
+        cwd=API_DIR,
+        env=child_environment(
+            APP_ENV="dev", DATABASE_URL=sqlite_url(database_file), TELEGRAM_BOT_TOKEN=TEST_BOT_TOKEN
+        ),
+        capture_output=True,
+        text=True,
+        timeout=STARTUP_TIMEOUT_SECONDS,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "JWT_SECRET" in result.stderr
+    assert "TELEGRAM_BOT_TOKEN" in result.stderr
+    assert "Application startup failed" in result.stderr
+    assert "Application startup complete" not in result.stderr
+    assert "Uvicorn running on" not in result.stderr
+    assert TEST_BOT_TOKEN not in result.stdout + result.stderr
     # Причина обнаружена до остального старта: база не создана.
     assert not database_file.parent.exists()
 

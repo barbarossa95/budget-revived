@@ -7,12 +7,21 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.routing import APIRoute
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.routing import Match
+from starlette.types import Scope
 
-from app.api.deps import UNAUTHORIZED_DETAIL, get_current_user, get_settings
+from app.api.deps import (
+    TOO_LARGE_RESPONSE,
+    UNAUTHORIZED_TOKEN_RESPONSE,
+    CurrentUser,
+    current_user_response,
+    get_settings,
+    settings_of,
+)
 from app.core.config import Settings
 from app.core.db import get_session
-from app.core.request_limits import REQUEST_TOO_LARGE_DETAIL
 from app.core.security import (
     FALLBACK_NAME,
     InvalidInitDataError,
@@ -20,7 +29,7 @@ from app.core.security import (
     create_access_token,
     verify_init_data,
 )
-from app.models.user import User, upsert_user
+from app.models.user import fit_name, upsert_user
 from app.schemas.auth import (
     BEARER,
     DevLoginRequest,
@@ -34,20 +43,11 @@ logger = logging.getLogger(__name__)
 
 INVALID_INIT_DATA_DETAIL = "Недействительные данные входа Telegram"
 
-UNAUTHORIZED_TOKEN_RESPONSE: dict[int | str, dict[str, object]] = {
-    status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": UNAUTHORIZED_DETAIL}
-}
 UNAUTHORIZED_LOGIN_RESPONSE: dict[int | str, dict[str, object]] = {
     status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": INVALID_INIT_DATA_DETAIL}
 }
-# Лимит тела (64 КиБ) действует на все маршруты; для входа он описан явно.
-TOO_LARGE_RESPONSE: dict[int | str, dict[str, object]] = {
-    status.HTTP_413_CONTENT_TOO_LARGE: {
-        "model": ErrorResponse,
-        "description": REQUEST_TOO_LARGE_DETAIL,
-    }
-}
-# Заглушка входа отвечает 404, пока выключена, — как несуществующий маршрут.
+# Заглушка входа отвечает 404, пока выключена, — как несуществующий маршрут. Общие описания
+# 401 защищённого маршрута и 413 — в `app/api/deps.py`.
 NOT_FOUND_RESPONSE: dict[int | str, dict[str, object]] = {
     status.HTTP_404_NOT_FOUND: {
         "model": ErrorResponse,
@@ -59,9 +59,16 @@ NOT_FOUND_RESPONSE: dict[int | str, dict[str, object]] = {
 router = APIRouter()
 
 
-def current_user_response(user: User) -> UserResponse:
-    """Пользователь в теле ответа."""
-    return UserResponse(id=user.id, name=user.name, telegram_id=user.telegram_id)
+class UserWriteError(Exception):
+    """Запись пользователя в базу не удалась; сообщение фиксированное, без причины.
+
+    Причина — ошибка SQLAlchemy с текстом SQL и его параметрами (имя пользователя,
+    идентификатор Telegram). В журнал она попадает только именем класса, а клиент
+    получает общий 500, как при любом сбое.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("Не удалось сохранить пользователя")
 
 
 async def issue_token(
@@ -71,10 +78,20 @@ async def issue_token(
 
     `get_session` не фиксирует изменения — это делает маршрут, один раз после записи.
     Ответ собирается из известных значений: `upsert_user` возвращает `id` без повторного
-    чтения. `expires_in` равен сроку, которым подписан токен.
+    чтения; имя в ответе — то, что записано, то есть усечённое до ширины колонки.
+    `expires_in` равен сроку, которым подписан токен.
     """
-    user_id = await upsert_user(session, telegram_id=telegram_id, name=name)
-    await session.commit()
+    name = fit_name(name)
+    try:
+        user_id = await upsert_user(session, telegram_id=telegram_id, name=name)
+        await session.commit()
+    except SQLAlchemyError as error:
+        # В журнал — только класс ошибки: сообщение SQLAlchemy содержит текст оператора
+        # (а без скрытых параметров — и имя с идентификатором пользователя) и не должно
+        # попадать ни в журнал, ни в трейсбек, который сервер пишет необработанному
+        # исключению.
+        logger.error("Не удалось сохранить пользователя при входе: %s", type(error).__name__)
+        raise UserWriteError from None
     token = create_access_token(
         user_id,
         secret=settings.effective_jwt_secret.get_secret_value(),
@@ -130,21 +147,40 @@ async def post_auth_telegram(
     )
 
 
+def dev_stub_enabled(settings: Settings) -> bool:
+    """Заглушка включена только при `APP_ENV=dev` и `DEV_AUTH_ENABLED=true`."""
+    return settings.app_env == "dev" and settings.dev_auth_enabled
+
+
 class DevStubRoute(APIRoute):
-    """Маршрут заглушки входа: пока она выключена, отвечает 404 до чтения тела.
+    """Маршрут заглушки входа: пока она выключена, ведёт себя как несуществующий.
 
     Зависимость-«ворота» не годится: FastAPI разбирает тело раньше зависимостей и на
     тело, не являющееся JSON, отвечал бы 422 — выключенная заглушка отличалась бы от
     несуществующего маршрута. Маршрут регистрируется всегда, поэтому контракт не зависит
     от настроек; заглушка включена только при `APP_ENV=dev` и `DEV_AUTH_ENABLED=true`.
+
+    Выключенная заглушка не совпадает с запросом даже частично (`matches`): при частичном
+    совпадении (путь есть, метод чужой) Starlette отвечает 405 с заголовком `Allow`, и по
+    такому ответу её можно было бы отличить от несуществующего маршрута.
     """
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if (
+            scope["type"] == "http"
+            and self.methods is not None
+            and scope["method"] not in self.methods
+            and "app" in scope
+            and not dev_stub_enabled(settings_of(scope))
+        ):
+            return Match.NONE, {}
+        return super().matches(scope)
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handle_login = super().get_route_handler()
 
         async def handle_unless_disabled(request: Request) -> Response:
-            settings = get_settings(request)
-            if not (settings.app_env == "dev" and settings.dev_auth_enabled):
+            if not dev_stub_enabled(get_settings(request)):
                 # Тот же ответ, что у несуществующего маршрута; тело не читается.
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found") from None
             return await handle_login(request)
@@ -189,6 +225,6 @@ router.include_router(dev_stub_router)
     response_model=UserResponse,
     responses=UNAUTHORIZED_TOKEN_RESPONSE,
 )
-async def get_me(user: Annotated[User, Depends(get_current_user)]) -> UserResponse:
+async def get_me(user: CurrentUser) -> UserResponse:
     """Возвращает пользователя, которому выдан токен из заголовка `Authorization: Bearer`."""
     return current_user_response(user)

@@ -19,7 +19,16 @@ from sqlalchemy.pool import ConnectionPoolEntry
 
 logger = logging.getLogger(__name__)
 
-SQLITE_PRAGMAS = ("PRAGMA foreign_keys=ON", "PRAGMA journal_mode=WAL")
+# `foreign_keys=ON` — SQLite не контролирует внешние ключи, пока их не включить;
+# `journal_mode=WAL` — чтение не блокируется на время записи;
+# `busy_timeout=5000` — при занятой базе (другой писатель держит блокировку) SQLite ждёт
+# до 5 секунд вместо немедленной ошибки `database is locked`.
+SQLITE_BUSY_TIMEOUT_MS = 5000
+SQLITE_PRAGMAS = (
+    "PRAGMA foreign_keys=ON",
+    "PRAGMA journal_mode=WAL",
+    f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}",
+)
 
 # База хранит данные семьи в открытом виде: каталог и файлы доступны только владельцу.
 PRIVATE_DIRECTORY_MODE = 0o700
@@ -57,7 +66,8 @@ def _enable_sqlite_pragmas(engine: AsyncEngine) -> None:
     """Применяет прагмы к каждому новому соединению с SQLite.
 
     `foreign_keys=ON` — SQLite не контролирует внешние ключи, пока их не включить;
-    `journal_mode=WAL` — чтение не блокируется на время записи.
+    `journal_mode=WAL` — чтение не блокируется на время записи;
+    `busy_timeout` — SQLite ждёт освобождения блокировки, а не сразу падает.
     """
     if engine.dialect.name != "sqlite":
         return
@@ -86,7 +96,10 @@ class Database:
         except OSError:
             # Не прерываем запуск: недоступность базы будет видна в GET /api/health.
             logger.exception("Не удалось создать каталог для файла базы данных")
-        self.engine = create_async_engine(database_url)
+        # `hide_parameters`: значения параметров SQL (имя пользователя, идентификатор
+        # Telegram) не попадают ни в сообщение ошибки SQLAlchemy, ни в журнал — ни через
+        # обработчик необработанных исключений, ни через трейсбек сервера.
+        self.engine = create_async_engine(database_url, hide_parameters=True)
         _enable_sqlite_pragmas(self.engine)
         self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False)
 

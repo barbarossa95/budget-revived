@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import Any, cast
 
 import httpx
+import pytest
 from fastapi import FastAPI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
+from app.core.config import TEST_JWT_SECRET, Settings
 from app.core.db import Database
 from app.main import create_app
 from app.models.user import User
@@ -30,10 +31,10 @@ DEFAULT_CORS_ORIGINS = ["http://localhost:5173"]
 # никогда не затрагивается.
 DEFAULT_TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
-# Токен бота и ключ подписи для тестов: фиктивные значения вида настоящих (ключ не короче
-# минимума HS256, чтобы PyJWT не предупреждал о нём). Не секреты.
+# Токен бота для тестов: фиктивное значение вида настоящего. Не секрет. Ключ JWT
+# (`TEST_JWT_SECRET`) объявлен в `app/core/config.py` — среди ключей, непригодных
+# для `prod`, — и здесь только переимпортируется: им подписывают токены все тесты.
 TEST_BOT_TOKEN = "1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"  # noqa: S105 — фиктивный токен
-TEST_JWT_SECRET = "test-jwt-secret-0123456789abcdef0123456789abcdef"  # noqa: S105 — фиктивный ключ
 
 # mypy собирает сигнатуру __init__ из полей модели и не видит служебных аргументов
 # pydantic-settings (`_env_file`), поэтому вызов типизируем вручную.
@@ -144,6 +145,11 @@ def sqlite_tables(database_file: Path) -> list[str]:
 def file_mode(path: Path) -> int:
     """Права доступа к файлу или каталогу (биты без типа и sticky-битов)."""
     return os.stat(path).st_mode & 0o777
+
+
+def rendered_log(caplog: pytest.LogCaptureFixture) -> str:
+    """Все записи журнала в том виде, в каком их выводит обработчик, — вместе с трейсбеками."""
+    return "".join(f"{caplog.handler.format(record)}\n" for record in caplog.records)
 
 
 def get_database(app: FastAPI) -> Database:

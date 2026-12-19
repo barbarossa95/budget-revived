@@ -1,4 +1,5 @@
-"""Зависимости запроса: доступ к настройкам приложения и текущий пользователь."""
+"""Зависимости запроса: доступ к настройкам приложения, текущий пользователь и общие
+описания ответов, которые переиспользуют защищённые маршруты."""
 
 import logging
 from typing import Annotated
@@ -6,15 +7,31 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.types import Scope
 
 from app.core.config import Settings
 from app.core.db import get_session
+from app.core.request_limits import REQUEST_TOO_LARGE_DETAIL
 from app.core.security import InvalidTokenError, decode_access_token
 from app.models.user import User
+from app.schemas.auth import ErrorResponse, UserResponse
 
 logger = logging.getLogger(__name__)
 
 UNAUTHORIZED_DETAIL = "Недействительный или просроченный токен"
+
+# Описания ответов, общие для маршрутов. Защищённый маршрут документирует 401 этой же
+# моделью и с тем же текстом; маршрут с телом — 413: лимит тела (решение 10 из design.md)
+# действует на все запросы, а для маршрутов входа он описан явно.
+UNAUTHORIZED_TOKEN_RESPONSE: dict[int | str, dict[str, object]] = {
+    status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": UNAUTHORIZED_DETAIL}
+}
+TOO_LARGE_RESPONSE: dict[int | str, dict[str, object]] = {
+    status.HTTP_413_CONTENT_TOO_LARGE: {
+        "model": ErrorResponse,
+        "description": REQUEST_TOO_LARGE_DETAIL,
+    }
+}
 
 # `auto_error=False`: без заголовка и при чужой схеме зависимость получает `None` и
 # отвечает единым 401, а не двумя разными ответами («Not authenticated» и 403).
@@ -36,14 +53,22 @@ def unauthorized() -> HTTPException:
     )
 
 
+def settings_of(scope: Scope) -> Settings:
+    """Настройки, с которыми собрано приложение, — по ASGI-области запроса.
+
+    Для объектов, у которых есть только область (например, класс маршрута), а не `Request`.
+    """
+    settings: Settings = scope["app"].state.settings
+    return settings
+
+
 def get_settings(request: Request) -> Settings:
     """Настройки, с которыми собрано приложение.
 
     Модульного экземпляра `Settings()` нет: он связал бы маршруты с окружением процесса
     и сломал сборку приложения с тестовыми настройками.
     """
-    settings: Settings = request.app.state.settings
-    return settings
+    return settings_of(request.scope)
 
 
 async def get_current_user(
@@ -72,3 +97,13 @@ async def get_current_user(
         logger.info("Токен доступа отклонён: пользователь не существует")
         raise unauthorized()
     return user
+
+
+# Параметр защищённого маршрута: `user: CurrentUser`. Заявленная здесь же схема
+# `HTTPBearer` попадает в контракт как схема безопасности операции.
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def current_user_response(user: User) -> UserResponse:
+    """Пользователь в теле ответа (`GET /api/me` и другие маршруты о текущем пользователе)."""
+    return UserResponse(id=user.id, name=user.name, telegram_id=user.telegram_id)

@@ -12,11 +12,13 @@ from fastapi import FastAPI
 
 from app.core.config import DEV_JWT_SECRET
 from app.core.request_limits import MAX_REQUEST_BODY_BYTES
+from app.models.user import MAX_NAME_LENGTH
 from app.schemas.auth import BEARER, INIT_DATA_MAX_LENGTH
-from tests.helpers import TEST_JWT_SECRET, Api, count_users
+from tests.helpers import Api, count_users
 from tests.telegram import (
     OTHER_BOT_TOKEN,
     bearer_headers,
+    claims_of,
     field_values,
     make_init_data,
     now,
@@ -44,10 +46,6 @@ async def log_in(client: httpx.AsyncClient, **init_data: Any) -> httpx.Response:
     init_data.setdefault("telegram_id", unique_telegram_id())
     init_data.setdefault("auth_date", now())
     return await client.post(TELEGRAM_PATH, json={"init_data": make_init_data(**init_data)})
-
-
-def claims_of(token: str, secret: str = TEST_JWT_SECRET) -> dict[str, Any]:
-    return dict(jwt.decode(token, secret, algorithms=["HS256"]))
 
 
 # --- Действительный вход ---
@@ -92,6 +90,28 @@ async def test_login_without_last_name_uses_first_name_only(client: httpx.AsyncC
     assert response.json()["user"]["name"] == "Иван"
 
 
+async def test_long_name_is_truncated_to_column_width(
+    client: httpx.AsyncClient,
+) -> None:
+    """Сценарий «Длинное имя»: имя из данных Telegram длиннее 255 символов усекается
+    до 255 — по кодовым точкам (кириллица занимает два байта в UTF-8); ответ входа и
+    `GET /api/me` показывают одно и то же усечённое имя."""
+    telegram_id = unique_telegram_id()
+    first_name, last_name = "Я" * 200, "ю" * 200
+
+    response = await log_in(
+        client, telegram_id=telegram_id, first_name=first_name, last_name=last_name
+    )
+    expected_name = f"{first_name} {last_name}"[:MAX_NAME_LENGTH]
+
+    assert response.status_code == 200
+    assert response.json()["user"]["name"] == expected_name
+    assert len(expected_name) == MAX_NAME_LENGTH
+    me = await client.get(ME_PATH, headers=bearer_headers(response.json()["access_token"]))
+    assert me.status_code == 200
+    assert me.json()["name"] == expected_name
+
+
 @pytest.mark.parametrize("telegram_id", [2**32, 2**32 + 12345, 2**52 - 1])
 async def test_large_telegram_id_is_kept_exactly(
     client: httpx.AsyncClient, telegram_id: int
@@ -117,10 +137,15 @@ async def test_me_returns_the_user_of_the_login_response(client: httpx.AsyncClie
 async def test_without_jwt_secret_tokens_are_signed_with_development_key(
     api: Api,
 ) -> None:
-    """Вне `prod` без `JWT_SECRET` токены подписываются встроенным ключом разработки
-    (сценарий «dev без секрета») и принимаются защищённым маршрутом."""
-    async with api(jwt_secret=None) as (_, client):
-        login = await log_in(client)
+    """Сценарий «dev без секрета»: без `JWT_SECRET` и без токена бота токены подписываются
+    встроенным ключом разработки и принимаются защищённым маршрутом. Выдать такой токен
+    может только заглушка входа: без токена бота вход через Telegram закрыт, а с токеном
+    бота сервис без секрета не запускается (см. tests/test_config.py)."""
+    async with api(
+        app_env="dev", dev_auth_enabled=True, jwt_secret=None, telegram_bot_token=None
+    ) as (_, client):
+        telegram_id = unique_telegram_id()
+        login = await client.post("/api/auth/dev", json={"telegram_id": telegram_id})
         token = login.json()["access_token"]
 
         assert login.status_code == 200
@@ -195,6 +220,11 @@ def rejected_init_data() -> dict[str, str]:
             telegram_id=telegram_id, auth_date=now() - DEFAULT_MAX_AGE_SECONDS - 1
         ),
         "missing-auth-date": sign_init_data({"query_id": query_id, "user": user}),
+        # Цифр больше, чем в Unix-времени (13): преобразование такой строки в целое
+        # ограничено в Python 4300 цифрами и без проверки давало 500.
+        "overlong-auth-date": make_init_data(
+            telegram_id=telegram_id, auth_date=now(), extra_fields={"auth_date": "9" * 5000}
+        ),
         "missing-user": sign_init_data({"query_id": query_id, "auth_date": str(now())}),
         "user-not-json": make_init_data(telegram_id=telegram_id, auth_date=now(), user="not json"),
         "user-without-id": make_init_data(
@@ -209,15 +239,17 @@ def rejected_init_data() -> dict[str, str]:
     }
 
 
-REJECTIONS = list(rejected_init_data())
+# Набор собирается один раз — при импорте модуля: им пользуются и параметризация, и тесты.
+REJECTED_INIT_DATA = rejected_init_data()
 
 
-@pytest.mark.parametrize("case", REJECTIONS)
+@pytest.mark.parametrize("case", REJECTED_INIT_DATA)
 async def test_unsuitable_data_is_rejected_with_401(client: httpx.AsyncClient, case: str) -> None:
     """Сценарии «Подделанный hash», «Изменено поле при прежнем hash», «hash отсутствует»,
     «Данные подписаны токеном другого бота», «Данные устарели», «auth_date отсутствует»,
-    «user отсутствует», «user не является JSON-объектом», «id пользователя непригоден»."""
-    init_data = rejected_init_data()[case]
+    «auth_date непригоден», «user отсутствует», «user не является JSON-объектом»,
+    «id пользователя непригоден»."""
+    init_data = REJECTED_INIT_DATA[case]
 
     response = await client.post(TELEGRAM_PATH, json={"init_data": init_data})
 
@@ -231,7 +263,7 @@ async def test_all_refusals_have_byte_identical_bodies(client: httpx.AsyncClient
     """Сценарий «Разные причины — одинаковый ответ»."""
     responses = [
         await client.post(TELEGRAM_PATH, json={"init_data": init_data})
-        for init_data in rejected_init_data().values()
+        for init_data in REJECTED_INIT_DATA.values()
     ]
 
     assert {response.content for response in responses} == {UNAUTHORIZED_CONTENT}
@@ -280,14 +312,16 @@ async def test_rejection_is_logged_with_reason_code_only(
 ) -> None:
     """Отказ данных — одна строка INFO с кодом причины; отсутствие токена бота — ERROR."""
     with caplog.at_level(logging.INFO, logger="app.api.auth"):
-        await client.post(TELEGRAM_PATH, json={"init_data": rejected_init_data()["tampered-hash"]})
-        await client.post(TELEGRAM_PATH, json={"init_data": rejected_init_data()["missing-user"]})
+        await client.post(TELEGRAM_PATH, json={"init_data": REJECTED_INIT_DATA["tampered-hash"]})
+        await client.post(
+            TELEGRAM_PATH, json={"init_data": REJECTED_INIT_DATA["overlong-auth-date"]}
+        )
 
     records = [record for record in caplog.records if record.name == "app.api.auth"]
     assert [record.levelno for record in records] == [logging.INFO, logging.INFO]
     assert [record.getMessage() for record in records] == [
         "Данные входа Telegram отклонены: invalid_signature",
-        "Данные входа Telegram отклонены: missing_user",
+        "Данные входа Telegram отклонены: invalid_auth_date",
     ]
 
 

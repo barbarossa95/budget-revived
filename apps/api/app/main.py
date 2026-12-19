@@ -3,8 +3,11 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import cast
 
 from fastapi import FastAPI, Request, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -20,6 +23,8 @@ APP_TITLE = "Budgen Revived API"
 APP_LOGGER_NAME = "app"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 INTERNAL_SERVER_ERROR_DETAIL = "Internal Server Error"
+# U+FFFD: символ, которым заменяется то, что не кодируется в UTF-8.
+UNENCODABLE_CHARACTER_REPLACEMENT = "\ufffd"
 
 
 def _configure_logging(level: str) -> None:
@@ -37,6 +42,43 @@ def _configure_logging(level: str) -> None:
 
 
 logger = logging.getLogger(__name__)
+
+
+def encodable(value: object) -> object:
+    """Копия значения, в которой символы, не кодируемые в UTF-8, заменены на U+FFFD.
+
+    Не кодируются только одиночные суррогаты (`"\\ud800"` в JSON). Словари и
+    последовательности обходятся рекурсивно: эхо ввода в ошибке валидации может быть
+    всем телом запроса.
+    """
+    if isinstance(value, str):
+        return "".join(
+            UNENCODABLE_CHARACTER_REPLACEMENT if "\ud800" <= character <= "\udfff" else character
+            for character in value
+        )
+    if isinstance(value, dict):
+        return {key: encodable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [encodable(item) for item in value]
+    return value
+
+
+async def request_validation_handler(request: Request, exception: Exception) -> JSONResponse:
+    """Стандартный 422 FastAPI: `{"detail": [...]}` с ошибками валидации.
+
+    Стандартный обработчик выводит JSON, не экранируя не-ASCII, и поэтому не может
+    вывести одинокий суррогат из эха ввода: ответ не кодируется в UTF-8, и запрос
+    получал бы 500 вместо 422. В таком случае не кодируемые символы эха заменяются
+    на U+FFFD; во всех остальных случаях обработчик остаётся штатным.
+    """
+    # Обработчик зарегистрирован только для `RequestValidationError`; сигнатура — как у
+    # остальных обработчиков Starlette (исключение базовым классом).
+    validation = cast("RequestValidationError", exception)
+    try:
+        return await request_validation_exception_handler(request, validation)
+    except UnicodeEncodeError:
+        errors = [encodable(error) for error in validation.errors()]
+        return await request_validation_exception_handler(request, RequestValidationError(errors))
 
 
 async def unhandled_exception_handler(request: Request, exception: Exception) -> JSONResponse:
@@ -118,6 +160,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_exception_handler(RequestValidationError, request_validation_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
     # Настройки, с которыми собрано приложение, — для зависимостей запроса (`get_settings`).
     app.state.settings = settings

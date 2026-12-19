@@ -37,9 +37,15 @@ DEFAULT_JWT_EXPIRES_SECONDS = 7 * 24 * 60 * 60
 MIN_JWT_SECRET_LENGTH = 32
 
 # Открытый ключ разработки: известен из исходников и пригоден только для локального
-# запуска. Им подписываются токены, когда `JWT_SECRET` не задан (в `prod` запуск
-# без секрета невозможен, а о работе с этим ключом при старте пишется предупреждение).
+# запуска. Им подписываются токены, когда `JWT_SECRET` не задан — там, где это разрешено
+# (без токена бота и вне `prod`), а о работе с этим ключом при старте пишется предупреждение.
 DEV_JWT_SECRET = "dev-only-insecure-jwt-key-budgen-revived-0001"  # noqa: S105 — фиктивный ключ, не секрет
+# Ключ, которым тесты подписывают и проверяют токены. Как и ключ разработки, известен
+# из исходников, поэтому для `prod` непригоден так же.
+TEST_JWT_SECRET = "test-jwt-secret-0123456789abcdef0123456789abcdef"  # noqa: S105 — фиктивный ключ, не секрет
+# Ключи, опубликованные в исходниках: токен, подписанный любым из них, может подделать
+# каждый, поэтому в `prod` они равносильны отсутствию ключа.
+PUBLIC_JWT_SECRETS = (DEV_JWT_SECRET, TEST_JWT_SECRET)
 
 # Токен бота Telegram: `<число>:<непустая часть>`. Формат проверяется при старте, а не
 # валидатором поля: текст `ValidationError` pydantic содержит `input_value=…`, то есть
@@ -175,8 +181,9 @@ class Settings(BaseSettings):
         """Ключ, которым подписываются и проверяются токены доступа.
 
         Заданный `JWT_SECRET`, а если он не задан — открытый ключ разработки
-        (`DEV_JWT_SECRET`): в `prod` запуск без секрета невозможен, а в остальных
-        окружениях о работе с ключом разработки при старте пишется предупреждение.
+        (`DEV_JWT_SECRET`). Без секрета сервис запускается только там, где входом по
+        Telegram никто не пользуется (нет токена бота, не `prod`), и о работе с ключом
+        разработки при старте пишется предупреждение.
         Значение вычисляется из поля, а не генерируется: все запросы одного процесса
         подписывают и проверяют токены одним ключом.
         """
@@ -204,15 +211,34 @@ class Settings(BaseSettings):
                 "JWT_SECRET не задан: в prod задайте случайный ключ подписи токенов "
                 f"не короче {MIN_JWT_SECRET_LENGTH} символов (например, openssl rand -hex 32)."
             )
+        if jwt_secret is None and self.telegram_bot_token is not None:
+            # `APP_ENV` по умолчанию `dev`: задать один токен бота — и настоящий вход
+            # по Telegram подписывался бы открытым ключом разработки.
+            raise ValueError(
+                "JWT_SECRET не задан, а TELEGRAM_BOT_TOKEN задан: с токеном бота вход по "
+                "Telegram настоящий, и его токены нельзя подписывать открытым ключом "
+                "разработки. Задайте JWT_SECRET (например, openssl rand -hex 32) в любом "
+                "окружении, где задан TELEGRAM_BOT_TOKEN."
+            )
+        if jwt_secret is not None and jwt_secret != jwt_secret.strip():
+            raise ValueError(
+                "JWT_SECRET состоит только из пробелов или задан с пробелами по краям: "
+                "укажите ключ без пробелов по краям (например, openssl rand -hex 32)."
+            )
         if jwt_secret is not None and len(jwt_secret) < MIN_JWT_SECRET_LENGTH:
             raise ValueError(
                 "JWT_SECRET слишком короткий: ключ подписи токенов должен быть "
                 f"не короче {MIN_JWT_SECRET_LENGTH} символов (например, openssl rand -hex 32)."
             )
-        if jwt_secret == DEV_JWT_SECRET and self.app_env == "prod":
+        # `strip()` — на случай, если порядок проверок изменится: сравнивается само значение ключа.
+        if (
+            jwt_secret is not None
+            and self.app_env == "prod"
+            and jwt_secret.strip() in PUBLIC_JWT_SECRETS
+        ):
             raise ValueError(
-                "JWT_SECRET совпадает с открытым ключом разработки: в prod задайте "
-                "собственный случайный ключ (например, openssl rand -hex 32)."
+                "JWT_SECRET совпадает с открытым ключом разработки или тестов: в prod "
+                "задайте собственный случайный ключ (например, openssl rand -hex 32)."
             )
         bot_token = (
             self.telegram_bot_token.get_secret_value()

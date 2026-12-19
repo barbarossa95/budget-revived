@@ -6,6 +6,8 @@ Create Date: 2026-12-19 13:12:34.383044
 
 Первая ревизия. Пользователь определяется уникальным `telegram_id`; `id` (UUID) —
 идентификатор, под которым на него ссылаются остальные таблицы и токен доступа.
+Метки времени задаёт приложение (осознанные, в UTC), поэтому значения по умолчанию
+в базе нет: `CURRENT_TIMESTAMP` SQLite вернулся бы наивной датой.
 
 """
 
@@ -30,18 +32,8 @@ def upgrade() -> None:
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("telegram_id", sa.BigInteger(), nullable=False),
         sa.Column("name", sa.String(length=255), nullable=False),
-        sa.Column(
-            "created_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.text("(CURRENT_TIMESTAMP)"),
-            nullable=False,
-        ),
-        sa.Column(
-            "updated_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.text("(CURRENT_TIMESTAMP)"),
-            nullable=False,
-        ),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_users")),
         sa.UniqueConstraint("telegram_id", name=op.f("uq_users_telegram_id")),
     )

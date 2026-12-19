@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from app.api.router import API_PREFIX
 from app.core.db import (
     PRIVATE_DIRECTORY_MODE,
+    SQLITE_BUSY_TIMEOUT_MS,
     Database,
     ensure_database_directory,
     get_session,
@@ -47,9 +48,12 @@ async def test_each_new_app_connection_gets_sqlite_pragmas_enabled(tmp_path: Pat
         for connection in (first, second):
             foreign_keys = await connection.scalar(text("PRAGMA foreign_keys"))
             journal_mode = await connection.scalar(text("PRAGMA journal_mode"))
+            busy_timeout = await connection.scalar(text("PRAGMA busy_timeout"))
 
             assert foreign_keys == 1
             assert journal_mode == "wal"
+            # При занятой базе SQLite ждёт освобождения блокировки, а не сразу падает.
+            assert busy_timeout == SQLITE_BUSY_TIMEOUT_MS
 
 
 def test_database_directory_is_created_for_owner_only(tmp_path: Path) -> None:

@@ -1,0 +1,177 @@
+"""Тесты отказа базы данных на маршрутах входа и `/api/me`: клиент получает общий 500,
+а журнал и трейсбек сервера — только класс ошибки, без параметров SQL (имени пользователя,
+идентификатора Telegram, идентификатора пользователя в базе)."""
+
+import logging
+import traceback
+import uuid
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from app.api.auth import UserWriteError
+from app.main import INTERNAL_SERVER_ERROR_DETAIL, create_app
+from tests.helpers import BASE_URL, make_test_settings, rendered_log, running, sqlite_url
+from tests.telegram import bearer_headers, make_init_data, make_token, now, unique_telegram_id
+
+TELEGRAM_PATH = "/api/auth/telegram"
+DEV_PATH = "/api/auth/dev"
+ME_PATH = "/api/me"
+INTERNAL_SERVER_ERROR_BODY = {"detail": INTERNAL_SERVER_ERROR_DETAIL}
+NAME = "Аполлинарий"
+LAST_NAME = "Петров"
+# То, чего не должно быть в журнале и в трейсбеке при сбое базы на пути входа.
+LOGIN_INTERNALS = (NAME, LAST_NAME, "[parameters:", "INSERT", "SELECT", "[SQL:")
+# Оба маршрута входа выдают токен одной функцией (`issue_token`) — отказ базы
+# обрабатывается одинаково.
+LOGIN_ROUTES = ["telegram", "dev-stub"]
+# Фабрика приложений с пустой базой (фикстура `make_app_with_unmigrated_database`).
+AppFactory = Callable[..., FastAPI]
+
+
+@pytest.fixture
+def make_app_with_unmigrated_database(tmp_path: Path) -> AppFactory:
+    """Фабрика приложений с пустым файлом базы: миграции не применялись, таблицы `users`
+    нет. Первое же обращение к ней — ошибка SQLAlchemy (`no such table: users`)."""
+
+    def factory(**overrides: object) -> FastAPI:
+        settings = make_test_settings(
+            database_url=sqlite_url(tmp_path / "empty" / "app.db"), **overrides
+        )
+        return create_app(settings)
+
+    return factory
+
+
+@asynccontextmanager
+async def client_of(
+    app: FastAPI, *, raise_app_exceptions: bool
+) -> AsyncIterator[httpx.AsyncClient]:
+    """HTTP-клиент как у реального сервера.
+
+    `raise_app_exceptions=False`: ответ 500 формирует приложение, исключение в тест не
+    попадает. `True`: исключение переподнимается — так его получает ASGI-сервер, чтобы
+    написать трейсбек.
+    """
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions)
+    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        yield client
+
+
+def app_for_login_route(factory: AppFactory, route: str) -> FastAPI:
+    """Для заглушки входа приложение собирается с ней включённой (`APP_ENV=dev`)."""
+    return factory(**({"app_env": "dev", "dev_auth_enabled": True} if route == "dev-stub" else {}))
+
+
+async def login(
+    client: httpx.AsyncClient, route: str, *, telegram_id: int, name: str
+) -> httpx.Response:
+    """Действительный запрос входа: подписанные данные Telegram или тело заглушки."""
+    if route == "telegram":
+        init_data = make_init_data(
+            telegram_id=telegram_id, first_name=name, last_name=LAST_NAME, auth_date=now()
+        )
+        return await client.post(TELEGRAM_PATH, json={"init_data": init_data})
+    return await client.post(
+        DEV_PATH, json={"telegram_id": telegram_id, "name": f"{name} {LAST_NAME}"}
+    )
+
+
+@pytest.mark.parametrize("route", LOGIN_ROUTES)
+async def test_login_fails_with_generic_500_and_logs_only_the_error_class(
+    make_app_with_unmigrated_database: AppFactory,
+    caplog: pytest.LogCaptureFixture,
+    route: str,
+) -> None:
+    """Сценарий «Сбой базы при входе»: ответ — общий 500 без внутренних сведений, а в
+    журнале — только класс ошибки. Сообщение ошибки SQLAlchemy содержит текст оператора
+    с параметрами (имя пользователя, идентификатор Telegram) — оно не попадает в журнал."""
+    app = app_for_login_route(make_app_with_unmigrated_database, route)
+    telegram_id = unique_telegram_id()
+    path = TELEGRAM_PATH if route == "telegram" else DEV_PATH
+    async with running(app):
+        with caplog.at_level(logging.DEBUG, logger="app"):
+            async with client_of(app, raise_app_exceptions=False) as client:
+                response = await login(client, route, telegram_id=telegram_id, name=NAME)
+
+    assert response.status_code == 500
+    assert response.json() == INTERNAL_SERVER_ERROR_BODY
+    # Причина видна в журнале — классом ошибки, двумя строками ERROR: маршрут и общий
+    # обработчик необработанных исключений.
+    errors = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("app") and record.levelno == logging.ERROR
+    ]
+    assert errors == [
+        "Не удалось сохранить пользователя при входе: OperationalError",
+        f"Необработанное исключение при обработке POST {path}: "
+        "UserWriteError: Не удалось сохранить пользователя",
+    ]
+    log = rendered_log(caplog)
+    for internal in (*LOGIN_INTERNALS, str(telegram_id)):
+        assert internal not in log, internal
+
+
+@pytest.mark.parametrize("route", LOGIN_ROUTES)
+async def test_server_traceback_of_the_login_failure_hides_the_database_error(
+    make_app_with_unmigrated_database: AppFactory,
+    caplog: pytest.LogCaptureFixture,
+    route: str,
+) -> None:
+    """Трейсбек, который ASGI-сервер пишет для необработанного исключения, не содержит
+    исходной ошибки SQLAlchemy: она подавлена (`raise … from None`)."""
+    app = app_for_login_route(make_app_with_unmigrated_database, route)
+    telegram_id = unique_telegram_id()
+    async with (
+        running(app),
+        client_of(app, raise_app_exceptions=True) as client,
+    ):
+        with pytest.raises(UserWriteError) as error:
+            await login(client, route, telegram_id=telegram_id, name=NAME)
+
+    failure = error.value
+    assert failure.__cause__ is None
+    assert failure.__suppress_context__ is True
+    # Так сервер записывает сбой: сообщение с полной информацией об исключении. Записи
+    # самого приложения (они проверены предыдущим тестом) в расчёт не берутся.
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        logging.getLogger("uvicorn.error").error("Exception in ASGI application", exc_info=failure)
+    log = rendered_log(caplog)
+
+    assert "Traceback" in log
+    assert "UserWriteError" in log
+    assert "".join(traceback.format_exception(failure)) in log
+    for internal in (*LOGIN_INTERNALS, str(telegram_id), "OperationalError"):
+        assert internal not in log, internal
+
+
+async def test_me_on_failing_database_logs_no_statement_parameters(
+    make_app_with_unmigrated_database: AppFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Путь, где ошибка базы не оборачивается (`GET /api/me`): общий обработчик журналирует
+    сообщение SQLAlchemy целиком, и параметры оператора не попадают в него только потому,
+    что движок создан со скрытием параметров (`hide_parameters`)."""
+    app = make_app_with_unmigrated_database()
+    user_id = uuid.uuid4()
+    token = make_token(str(user_id), issued_at=now(), lifetime=3600)
+    async with running(app):
+        with caplog.at_level(logging.DEBUG, logger="app"):
+            async with client_of(app, raise_app_exceptions=False) as client:
+                response = await client.get(ME_PATH, headers=bearer_headers(token))
+
+    assert response.status_code == 500
+    assert response.json() == INTERNAL_SERVER_ERROR_BODY
+    log = rendered_log(caplog)
+    # Причина видна (классом и текстом оператора без значений); идентификатор
+    # пользователя — в любом виде — и параметры оператора в журнале отсутствуют.
+    assert "OperationalError" in log
+    assert "FROM users" in log
+    assert "[SQL parameters hidden due to hide_parameters=True]" in log
+    for internal in (str(user_id), user_id.hex, token, "[parameters:"):
+        assert internal not in log, internal
