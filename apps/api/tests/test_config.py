@@ -1,5 +1,7 @@
 """Тесты настроек приложения."""
 
+import logging
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -12,15 +14,36 @@ from app.core import config
 from app.core.config import (
     API_DIR,
     DEFAULT_CORS_ORIGINS,
+    DEFAULT_JWT_EXPIRES_SECONDS,
+    DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS,
+    DEV_JWT_SECRET,
+    MIN_JWT_SECRET_LENGTH,
     Settings,
     anchor_sqlite_path,
     tooling_settings,
 )
 from app.core.db import Database
 from app.main import create_app
-from tests.helpers import app_session, load_settings, running, sqlite_url
+from tests.helpers import (
+    TEST_BOT_TOKEN,
+    TEST_JWT_SECRET,
+    app_session,
+    load_settings,
+    running,
+    sqlite_url,
+)
 
-ENV_VARS = ("APP_ENV", "DATABASE_URL", "CORS_ORIGINS", "LOG_LEVEL")
+ENV_VARS = (
+    "APP_ENV",
+    "DATABASE_URL",
+    "CORS_ORIGINS",
+    "LOG_LEVEL",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_INIT_DATA_MAX_AGE_SECONDS",
+    "JWT_SECRET",
+    "JWT_EXPIRES_SECONDS",
+    "DEV_AUTH_ENABLED",
+)
 
 # Недопустимые источники и фрагмент сообщения об ошибке, который называет виновника.
 INVALID_ORIGINS = [
@@ -89,6 +112,30 @@ def test_defaults() -> None:
     assert settings.cors_origins is None
     assert settings.effective_cors_origins == [DEFAULT_CORS_ORIGINS]
     assert settings.log_level == "INFO"
+    # Секреты не заданы, сроки — по умолчанию, заглушка входа выключена.
+    assert settings.telegram_bot_token is None
+    assert settings.telegram_init_data_max_age_seconds == DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS
+    assert settings.telegram_init_data_max_age_seconds == 86400
+    assert settings.jwt_secret is None
+    assert settings.jwt_expires_seconds == DEFAULT_JWT_EXPIRES_SECONDS
+    assert settings.jwt_expires_seconds == 604800
+    assert settings.dev_auth_enabled is False
+
+
+def test_unset_jwt_secret_falls_back_to_development_key() -> None:
+    """`None` у секрета — «переменная не задана»: вне `prod` токены подписываются
+    фиксированным открытым ключом разработки, а не случайным значением процесса."""
+    settings = make_settings()
+
+    assert settings.effective_jwt_secret.get_secret_value() == DEV_JWT_SECRET
+    # Открытый ключ не короче минимума HS256: PyJWT не предупреждает о нём.
+    assert len(DEV_JWT_SECRET) >= MIN_JWT_SECRET_LENGTH
+
+
+def test_set_jwt_secret_is_used_as_is() -> None:
+    settings = make_settings(jwt_secret=TEST_JWT_SECRET)
+
+    assert settings.effective_jwt_secret.get_secret_value() == TEST_JWT_SECRET
 
 
 def test_defaults_do_not_depend_on_working_directory(
@@ -253,6 +300,75 @@ def test_cors_origins_accepts_json_array(monkeypatch: pytest.MonkeyPatch) -> Non
     assert make_settings().cors_origins == ["https://one.example", "https://two.example"]
 
 
+def test_auth_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TEST_BOT_TOKEN)
+    monkeypatch.setenv("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "300")
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.setenv("JWT_EXPIRES_SECONDS", "3600")
+    monkeypatch.setenv("DEV_AUTH_ENABLED", "true")
+
+    settings = make_settings()
+
+    assert settings.telegram_bot_token is not None
+    assert settings.telegram_bot_token.get_secret_value() == TEST_BOT_TOKEN
+    assert settings.telegram_init_data_max_age_seconds == 300
+    assert settings.jwt_secret is not None
+    assert settings.jwt_secret.get_secret_value() == TEST_JWT_SECRET
+    assert settings.jwt_expires_seconds == 3600
+    assert settings.dev_auth_enabled is True
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("JWT_EXPIRES_SECONDS", "0"),
+        ("JWT_EXPIRES_SECONDS", "-1"),
+        ("JWT_EXPIRES_SECONDS", "soon"),
+        ("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "-1"),
+        ("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "1.5"),
+    ],
+)
+def test_out_of_range_duration_is_rejected_when_settings_are_created(
+    name: str, value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ошибки создания настроек — только для диапазонов сроков (как у источников CORS)."""
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError) as error:
+        make_settings()
+
+    assert name.lower() in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("JWT_EXPIRES_SECONDS", "1"), ("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "0")],
+)
+def test_boundary_durations_are_accepted(
+    name: str, value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Границы диапазонов приняты: предел свежести `0` — «только что подписанные»,
+    а срок токена в 1 секунду — положительный."""
+    monkeypatch.setenv(name, value)
+
+    assert getattr(make_settings(), name.lower()) == int(value)
+
+
+@pytest.mark.parametrize("app_env", ["dev", "test", "prod"])
+def test_secrets_are_not_validated_when_settings_are_created(app_env: str) -> None:
+    """Секреты проверяются только при запуске: текст `ValidationError` pydantic
+    содержит `input_value=…`, то есть сам секрет, и попал бы в трейсбек неудачного запуска."""
+    too_short = "s" * 20
+    malformed = "no-colon-here-7f41"
+
+    settings = make_settings(app_env=app_env, jwt_secret=too_short, telegram_bot_token=malformed)
+
+    assert settings.jwt_secret is not None
+    assert settings.jwt_secret.get_secret_value() == too_short
+    assert settings.telegram_bot_token is not None
+    assert settings.telegram_bot_token.get_secret_value() == malformed
+
+
 def test_cors_origins_empty_value_disables_cors(monkeypatch: pytest.MonkeyPatch) -> None:
     """Пустое значение — «задано, но список пуст»: CORS выключен, а не значение по умолчанию."""
     monkeypatch.setenv("CORS_ORIGINS", "")
@@ -281,11 +397,213 @@ async def test_prod_without_cors_origins_fails_startup() -> None:
 
     app = create_app(settings)
 
-    with pytest.raises(ValueError, match="CORS_ORIGINS"):
+    with pytest.raises(ValueError, match="CORS_ORIGINS") as error:
         async with running(app):
             pass
     # Проверка выполняется до остального старта: движок базы не создаётся.
     assert not hasattr(app.state, "database")
+    # Без `CORS_ORIGINS` причина отказа — именно она, даже если секреты тоже не заданы.
+    assert "JWT_SECRET" not in str(error.value)
+    assert "TELEGRAM_BOT_TOKEN" not in str(error.value)
+
+
+def settings_fit_for_prod(**overrides: Any) -> Settings:
+    """Настройки, с которыми сервис в `prod` запускается: всё обязательное задано."""
+    values: dict[str, Any] = {
+        "app_env": "prod",
+        "database_url": "sqlite+aiosqlite:///:memory:",
+        "cors_origins": "https://app.example",
+        "jwt_secret": secrets.token_hex(32),
+        "telegram_bot_token": TEST_BOT_TOKEN,
+    }
+    values.update(overrides)
+    return make_settings(**values)
+
+
+async def test_prod_starts_with_required_secrets() -> None:
+    """С `CORS_ORIGINS`, `JWT_SECRET` и `TELEGRAM_BOT_TOKEN` сервис в `prod` запускается —
+    отказы в тестах ниже вызваны именно отсутствием или непригодностью переменной."""
+    app = create_app(settings_fit_for_prod())
+
+    async with running(app), app_session(app) as session:
+        assert (await session.execute(text("SELECT 1"))).scalar_one() == 1
+
+
+async def test_prod_without_jwt_secret_fails_startup() -> None:
+    """Сценарий «prod без секрета»: приложение собирается, но сервис не запускается."""
+    app = create_app(settings_fit_for_prod(jwt_secret=None))
+
+    with pytest.raises(ValueError) as error:
+        async with running(app):
+            pass
+
+    assert "JWT_SECRET не задан" in str(error.value)
+    # Проверка выполняется до остального старта: движок базы не создаётся.
+    assert not hasattr(app.state, "database")
+
+
+async def test_prod_with_short_jwt_secret_fails_startup() -> None:
+    """Сценарий «prod с коротким секретом»: запуск прерывается с сообщением о минимальной длине."""
+    too_short = "s" * (MIN_JWT_SECRET_LENGTH - 1)
+    app = create_app(settings_fit_for_prod(jwt_secret=too_short))
+
+    with pytest.raises(ValueError) as error:
+        async with running(app):
+            pass
+
+    message = str(error.value)
+    assert "JWT_SECRET" in message
+    assert str(MIN_JWT_SECRET_LENGTH) in message
+    assert too_short not in message
+    assert not hasattr(app.state, "database")
+
+
+async def test_prod_with_development_key_fails_startup() -> None:
+    """Ключ разработки известен из исходников: в `prod` он непригоден, как и его отсутствие."""
+    app = create_app(settings_fit_for_prod(jwt_secret=DEV_JWT_SECRET))
+
+    with pytest.raises(ValueError) as error:
+        async with running(app):
+            pass
+
+    assert "JWT_SECRET" in str(error.value)
+    assert "разработки" in str(error.value)
+    assert DEV_JWT_SECRET not in str(error.value)
+    assert not hasattr(app.state, "database")
+
+
+async def test_prod_without_bot_token_fails_startup() -> None:
+    """Сценарий «prod без токена бота»: запуск прерывается, причина называет переменную."""
+    app = create_app(settings_fit_for_prod(telegram_bot_token=None))
+
+    with pytest.raises(ValueError) as error:
+        async with running(app):
+            pass
+
+    assert "TELEGRAM_BOT_TOKEN не задан" in str(error.value)
+    assert not hasattr(app.state, "database")
+
+
+@pytest.mark.parametrize("app_env", ["dev", "test"])
+async def test_dev_and_test_start_without_secrets(app_env: str) -> None:
+    """Сценарий «dev без секрета»: без `JWT_SECRET` и токена бота сервис запускается
+    (вход через Telegram при этом закрыт)."""
+    app = create_app(make_settings(app_env=app_env, database_url="sqlite+aiosqlite:///:memory:"))
+
+    async with running(app), app_session(app) as session:
+        assert (await session.execute(text("SELECT 1"))).scalar_one() == 1
+
+
+@pytest.mark.parametrize("app_env", ["dev", "test", "prod"])
+async def test_short_jwt_secret_fails_startup_in_any_environment(app_env: str) -> None:
+    """Слишком короткий ключ — ошибка и вне `prod`: работающий сервис никогда не подписывает
+    токены коротким ключом."""
+    too_short = "s" * 20
+    app = create_app(settings_fit_for_prod(app_env=app_env, jwt_secret=too_short))
+
+    with pytest.raises(ValueError) as error:
+        async with running(app):
+            pass
+
+    assert "JWT_SECRET" in str(error.value)
+    assert too_short not in str(error.value)
+    assert not hasattr(app.state, "database")
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    ["no-colon-here-7f41", "1234567890:", ":AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", "12 34:abc"],
+)
+@pytest.mark.parametrize("app_env", ["dev", "test", "prod"])
+async def test_malformed_bot_token_fails_startup_in_any_environment(
+    app_env: str, malformed: str
+) -> None:
+    """Токен бота не по формату `<число>:<непустая часть>` — ошибка запуска в любом окружении;
+    сообщение называет переменную, но не содержит значения токена."""
+    app = create_app(settings_fit_for_prod(app_env=app_env, telegram_bot_token=malformed))
+
+    with pytest.raises(ValueError) as error:
+        async with running(app):
+            pass
+
+    assert "TELEGRAM_BOT_TOKEN" in str(error.value)
+    assert malformed not in str(error.value)
+    assert not hasattr(app.state, "database")
+
+
+@pytest.mark.parametrize("app_env", ["dev", "test"])
+async def test_development_key_is_allowed_outside_prod(app_env: str) -> None:
+    """Ключ разработки отвергается только в `prod`: вне его сервис с ним запускается."""
+    app = create_app(settings_fit_for_prod(app_env=app_env, jwt_secret=DEV_JWT_SECRET))
+
+    async with running(app):
+        assert hasattr(app.state, "database")
+
+
+def startup_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.main" and record.levelno == logging.WARNING
+    ]
+
+
+@pytest.mark.parametrize("app_env", ["dev", "test"])
+async def test_startup_without_jwt_secret_warns_once(
+    app_env: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Сценарий «dev без секрета» (предупреждение): о работе с открытым ключом разработки
+    при старте пишется ровно одна строка WARNING с именем переменной. В `prod` без секрета
+    сервис не запускается вовсе (см. `test_prod_without_jwt_secret_fails_startup`)."""
+    app = create_app(settings_fit_for_prod(app_env=app_env, jwt_secret=None))
+
+    with caplog.at_level(logging.WARNING, logger="app.main"):
+        async with running(app):
+            pass
+
+    warnings = startup_warnings(caplog)
+    assert len(warnings) == 1
+    assert "JWT_SECRET" in warnings[0]
+    assert DEV_JWT_SECRET not in warnings[0]
+
+
+@pytest.mark.parametrize("app_env", ["dev", "test", "prod"])
+async def test_startup_with_jwt_secret_does_not_warn(
+    app_env: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Сценарий «Секрет задан»: предупреждения о незаданном `JWT_SECRET` нет."""
+    secret = secrets.token_hex(32)
+    app = create_app(settings_fit_for_prod(app_env=app_env, jwt_secret=secret))
+
+    with caplog.at_level(logging.WARNING, logger="app.main"):
+        async with running(app):
+            pass
+
+    assert not [message for message in startup_warnings(caplog) if "JWT_SECRET" in message]
+
+
+def test_secrets_are_masked_in_text_representations_of_settings() -> None:
+    """Сценарий «Настройки выводятся маской»."""
+    settings = make_settings(telegram_bot_token=TEST_BOT_TOKEN, jwt_secret=TEST_JWT_SECRET)
+
+    for representation in (repr(settings), str(settings), settings.model_dump_json()):
+        assert TEST_BOT_TOKEN not in representation
+        assert TEST_JWT_SECRET not in representation
+    assert "**********" in repr(settings)
+    assert "**********" in settings.model_dump_json()
+
+
+def test_env_example_is_a_working_development_configuration() -> None:
+    """`cp .env.example .env` даёт конфигурацию, с которой сервис в `dev` запускается:
+    необязательные секреты в образце закомментированы, а не заданы пустым значением
+    (пустой секрет — задан и непригоден — ошибка запуска)."""
+    settings = load_settings(_env_file=API_DIR / ".env.example")
+
+    settings.validate_for_startup()
+    assert settings.app_env == "dev"
+    assert settings.jwt_secret is None
+    assert settings.telegram_bot_token is None
+    assert settings.dev_auth_enabled is False
 
 
 def test_tooling_settings_are_the_settings_of_an_empty_environment(
@@ -297,13 +615,21 @@ def test_tooling_settings_are_the_settings_of_an_empty_environment(
     env_file = tmp_path / ".env"
     env_file.write_text(
         "APP_ENV=prod\nDATABASE_URL=sqlite+aiosqlite:///:memory:\n"
-        "CORS_ORIGINS=https://app.example\nLOG_LEVEL=DEBUG\n",
+        "CORS_ORIGINS=https://app.example\nLOG_LEVEL=DEBUG\n"
+        "TELEGRAM_BOT_TOKEN=1234567890:from-env-file\n"
+        "TELEGRAM_INIT_DATA_MAX_AGE_SECONDS=1\nJWT_SECRET=from-env-file\n"
+        "JWT_EXPIRES_SECONDS=1\nDEV_AUTH_ENABLED=true\n",
         encoding="utf-8",
     )
     monkeypatch.setitem(Settings.model_config, "env_file", env_file)
     monkeypatch.setenv("APP_ENV", "prod")
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "1234567890:from-environment")
+    monkeypatch.setenv("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "2")
+    monkeypatch.setenv("JWT_SECRET", "from-environment")
+    monkeypatch.setenv("JWT_EXPIRES_SECONDS", "2")
+    monkeypatch.setenv("DEV_AUTH_ENABLED", "true")
 
     settings = tooling_settings()
 
@@ -311,6 +637,11 @@ def test_tooling_settings_are_the_settings_of_an_empty_environment(
     assert settings.app_env == "dev"
     assert settings.effective_cors_origins == [DEFAULT_CORS_ORIGINS]
     assert settings.log_level == "INFO"
+    assert settings.telegram_bot_token is None
+    assert settings.jwt_secret is None
+    assert settings.dev_auth_enabled is False
+    assert settings.telegram_init_data_max_age_seconds == DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS
+    assert settings.jwt_expires_seconds == DEFAULT_JWT_EXPIRES_SECONDS
     # Каждое поле задано явно: у переменных окружения нет шанса на него повлиять.
     assert set(settings.model_fields_set) == set(Settings.model_fields)
 

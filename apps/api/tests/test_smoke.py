@@ -27,8 +27,9 @@ def test_session_database_is_temporary_file_with_migrations_applied(
     assert database_file.is_file()
     assert database_file.is_relative_to(tmp_path_factory.getbasetemp())
     assert not database_file.is_relative_to(API_DIR)
-    # Реальных миграций ещё нет — должна быть только служебная таблица Alembic.
-    assert sqlite_tables(database_file) == ["alembic_version"]
+    # Схема тестовой базы создаётся миграциями: служебная таблица Alembic и таблицы
+    # реальных ревизий (пока единственная — `users`).
+    assert sqlite_tables(database_file) == ["alembic_version", "users"]
 
 
 async def test_client_serves_app_with_started_lifespan(client: httpx.AsyncClient) -> None:

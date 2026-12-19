@@ -9,6 +9,9 @@ from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.ext.asyncio import AsyncEngine, async_engine_from_config
 from sqlalchemy.pool import ConnectionPoolEntry
 
+# Модели импортируются ради побочного эффекта: регистрируют таблицы в `Base.metadata`.
+# Без этого автогенерация не видит схему приложения.
+import app.models  # noqa: F401
 from alembic import context
 from app.core.config import Settings
 from app.core.db import ensure_database_directory, restrict_created_files

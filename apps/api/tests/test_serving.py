@@ -5,6 +5,7 @@
 запускается.
 """
 
+import secrets
 import socket
 import subprocess
 import sys
@@ -12,9 +13,11 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 
 from app.api.router import API_PREFIX
-from tests.helpers import API_DIR, child_environment, sqlite_url
+from app.core.config import DEV_JWT_SECRET
+from tests.helpers import API_DIR, TEST_BOT_TOKEN, child_environment, sqlite_url
 
 HOST = "127.0.0.1"
 STARTUP_TIMEOUT_SECONDS = 30.0
@@ -42,6 +45,11 @@ def server_command(port: int) -> list[str]:
     return [sys.executable, "-c", RUN_SERVER.replace("__PORT__", str(port))]
 
 
+def server_environment(database_file: Path, **variables: str) -> dict[str, str]:
+    """Окружение сервера в `prod` с временной базой; `.env` и лишние переменные не действуют."""
+    return child_environment(APP_ENV="prod", DATABASE_URL=sqlite_url(database_file), **variables)
+
+
 def wait_for_health(port: int, server: subprocess.Popen[str]) -> httpx.Response | None:
     """Первый ответ `GET /api/health`; `None`, если время вышло или процесс завершился."""
     url = f"http://{HOST}:{port}{API_PREFIX}/health"
@@ -54,15 +62,29 @@ def wait_for_health(port: int, server: subprocess.Popen[str]) -> httpx.Response 
     return None
 
 
+def run_server_until_exit(
+    database_file: Path, **variables: str
+) -> subprocess.CompletedProcess[str]:
+    """Запускает сервер `prod` и ждёт, пока он завершится сам: сервер, которому не хватает
+    настроек, отказывает на старте сразу. Работающий сервер остановит таймаут — тест упадёт."""
+    return subprocess.run(
+        server_command(free_port()),
+        cwd=API_DIR,
+        env=server_environment(database_file, CORS_ORIGINS="https://app.example", **variables),
+        capture_output=True,
+        text=True,
+        timeout=STARTUP_TIMEOUT_SECONDS,
+        check=False,
+    )
+
+
 def test_server_refuses_to_start_in_prod_without_cors_origins(tmp_path: Path) -> None:
     """`APP_ENV=prod` без `CORS_ORIGINS`: сервер не начинает обслуживать запросы,
     называет причину и завершается с ненулевым кодом."""
     result = subprocess.run(
         server_command(free_port()),
         cwd=API_DIR,
-        env=child_environment(
-            APP_ENV="prod", DATABASE_URL=sqlite_url(tmp_path / "data" / "app.db")
-        ),
+        env=server_environment(tmp_path / "data" / "app.db"),
         capture_output=True,
         text=True,
         timeout=STARTUP_TIMEOUT_SECONDS,
@@ -78,6 +100,60 @@ def test_server_refuses_to_start_in_prod_without_cors_origins(tmp_path: Path) ->
     assert not (tmp_path / "data").exists()
 
 
+def unfit_prod_auth_settings() -> dict[str, tuple[dict[str, str], str, str | None]]:
+    """Настройки `prod`, с которыми сервер отказывается стартовать, — по одной на причину.
+
+    Имя случая → (переменные сверх обязательных `CORS_ORIGINS`, фраза причины отказа,
+    значение, которого не должно быть в выводе; `None` — переменная не задана).
+    """
+    jwt_secret = secrets.token_hex(32)
+    too_short = "s" * 20
+    malformed = "no-colon-here-7f41"
+    return {
+        "without-jwt-secret": ({}, "JWT_SECRET не задан", None),
+        "short-jwt-secret": ({"JWT_SECRET": too_short}, "JWT_SECRET слишком короткий", too_short),
+        "development-key": (
+            {"JWT_SECRET": DEV_JWT_SECRET},
+            "JWT_SECRET совпадает с открытым ключом разработки",
+            DEV_JWT_SECRET,
+        ),
+        "without-bot-token": ({"JWT_SECRET": jwt_secret}, "TELEGRAM_BOT_TOKEN не задан", None),
+        "malformed-bot-token": (
+            {"JWT_SECRET": jwt_secret, "TELEGRAM_BOT_TOKEN": malformed},
+            "TELEGRAM_BOT_TOKEN имеет неверный формат",
+            malformed,
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    ("variables", "reason", "hidden_value"),
+    list(unfit_prod_auth_settings().values()),
+    ids=list(unfit_prod_auth_settings()),
+)
+def test_server_refuses_to_start_in_prod_with_unfit_auth_settings(
+    tmp_path: Path, variables: dict[str, str], reason: str, hidden_value: str | None
+) -> None:
+    """Сценарии «prod без секрета», «prod с коротким секретом», «prod без токена бота»
+    и токен бота неверного формата: сервер называет переменную, не раскрывает значение
+    и не начинает обслуживать запросы."""
+    database_file = tmp_path / "data" / "app.db"
+
+    result = run_server_until_exit(database_file, **variables)
+
+    assert result.returncode != 0
+    assert reason in result.stderr
+    assert "Application startup failed" in result.stderr
+    assert "Application startup complete" not in result.stderr
+    assert "Uvicorn running on" not in result.stderr
+    # Ни в журнале, ни в трейсбеке неудачного запуска нет значения секретов.
+    output = result.stdout + result.stderr
+    if hidden_value is not None:
+        assert hidden_value not in output
+    # Причина обнаружена до остального старта: база не создана.
+    assert not database_file.parent.exists()
+
+
 def test_server_starts_in_prod_with_explicit_cors_origins(tmp_path: Path) -> None:
     """Тот же запуск с явными источниками: сервер поднимается и отвечает на проверку
     здоровья — отказ выше вызван именно отсутствием `CORS_ORIGINS`."""
@@ -86,10 +162,11 @@ def test_server_starts_in_prod_with_explicit_cors_origins(tmp_path: Path) -> Non
     server = subprocess.Popen(
         server_command(port),
         cwd=API_DIR,
-        env=child_environment(
-            APP_ENV="prod",
+        env=server_environment(
+            database_file,
             CORS_ORIGINS="https://app.example",
-            DATABASE_URL=sqlite_url(database_file),
+            JWT_SECRET=secrets.token_hex(32),
+            TELEGRAM_BOT_TOKEN=TEST_BOT_TOKEN,
         ),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

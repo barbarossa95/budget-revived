@@ -165,6 +165,8 @@ async def test_degraded_response_hides_internal_details(tmp_path: Path) -> None:
 
 
 def test_health_documents_both_response_forms() -> None:
+    """Проверяются только модели здоровья: в контракте есть и другие модели (аутентификация),
+    и равенство всего набора схем закрепляло бы состав контракта за тестом одного маршрута."""
     schema = create_app(make_test_settings()).openapi()
     operation = schema["paths"][HEALTH_PATH]["get"]
 
@@ -176,4 +178,14 @@ def test_health_documents_both_response_forms() -> None:
     assert operation["responses"]["503"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/HealthDegradedResponse"
     }
-    assert set(schema["components"]["schemas"]) == {"HealthResponse", "HealthDegradedResponse"}
+    schemas = schema["components"]["schemas"]
+    for name, status, database in (
+        ("HealthResponse", "ok", "ok"),
+        ("HealthDegradedResponse", "degraded", "unavailable"),
+    ):
+        properties = schemas[name]["properties"]
+        assert {field: prop["const"] for field, prop in properties.items()} == {
+            "status": status,
+            "database": database,
+        }
+        assert schemas[name]["required"] == ["status", "database"]

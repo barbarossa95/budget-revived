@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import parse_qsl
 
-from pydantic import BeforeValidator, field_validator
+from pydantic import BeforeValidator, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -28,6 +28,23 @@ DEFAULT_CORS_ORIGINS = "http://localhost:5173"
 # подстановочных знаков и `null`. Схема и хост регистронезависимы: флаг `re.IGNORECASE`
 # нужен только схеме (хост и так допускает оба регистра).
 ORIGIN_PATTERN = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]+(:[0-9]+)?", re.ASCII | re.IGNORECASE)
+
+DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS = 86400
+DEFAULT_JWT_EXPIRES_SECONDS = 7 * 24 * 60 * 60
+
+# Минимальная длина ключа HS256 — как в RFC 7518 (не меньше размера хеша): PyJWT
+# предупреждает о более коротких ключах при каждой подписи и проверке.
+MIN_JWT_SECRET_LENGTH = 32
+
+# Открытый ключ разработки: известен из исходников и пригоден только для локального
+# запуска. Им подписываются токены, когда `JWT_SECRET` не задан (в `prod` запуск
+# без секрета невозможен, а о работе с этим ключом при старте пишется предупреждение).
+DEV_JWT_SECRET = "dev-only-insecure-jwt-key-budgen-revived-0001"  # noqa: S105 — фиктивный ключ, не секрет
+
+# Токен бота Telegram: `<число>:<непустая часть>`. Формат проверяется при старте, а не
+# валидатором поля: текст `ValidationError` pydantic содержит `input_value=…`, то есть
+# сам токен, и попал бы в трейсбек неудачного запуска.
+BOT_TOKEN_PATTERN = re.compile(r"[0-9]+:.+")
 
 
 def _parse_origins(value: object) -> object:
@@ -105,6 +122,16 @@ class Settings(BaseSettings):
     # `None` — переменная не задана (см. `effective_cors_origins`); `[]` — CORS выключен.
     cors_origins: Annotated[list[str] | None, NoDecode, BeforeValidator(_parse_origins)] = None
     log_level: Annotated[LogLevel, BeforeValidator(_normalize_log_level)] = "INFO"
+    # Секреты: `None` — переменная не задана (вне `prod` это допустимо). Секрет
+    # покидает `SecretStr` только там, где им пользуются; в `repr`, `str` и JSON
+    # настроек остаётся маска.
+    telegram_bot_token: SecretStr | None = None
+    telegram_init_data_max_age_seconds: int = Field(
+        default=DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS, ge=0
+    )
+    jwt_secret: SecretStr | None = None
+    jwt_expires_seconds: int = Field(default=DEFAULT_JWT_EXPIRES_SECONDS, gt=0)
+    dev_auth_enabled: bool = False
 
     @field_validator("database_url")
     @classmethod
@@ -143,18 +170,63 @@ class Settings(BaseSettings):
             return []
         return [DEFAULT_CORS_ORIGINS]
 
+    @property
+    def effective_jwt_secret(self) -> SecretStr:
+        """Ключ, которым подписываются и проверяются токены доступа.
+
+        Заданный `JWT_SECRET`, а если он не задан — открытый ключ разработки
+        (`DEV_JWT_SECRET`): в `prod` запуск без секрета невозможен, а в остальных
+        окружениях о работе с ключом разработки при старте пишется предупреждение.
+        Значение вычисляется из поля, а не генерируется: все запросы одного процесса
+        подписывают и проверяют токены одним ключом.
+        """
+        if self.jwt_secret is not None:
+            return self.jwt_secret
+        return SecretStr(DEV_JWT_SECRET)
+
     def validate_for_startup(self) -> None:
         """Проверяет конфигурацию, без которой сервис не запускается.
 
         Вызывается при старте приложения (lifespan), а не при его сборке: приложение
         собирают и без запуска — экспорт и проверка контракта — и эти команды не
-        должны зависеть от того, задан ли `CORS_ORIGINS` в окружении.
+        должны зависеть от того, что задано в окружении. Сообщения называют
+        переменную и подсказывают, что задать, но никогда не содержат значений.
         """
         if self.cors_origins is None and self.app_env == "prod":
             raise ValueError(
                 "CORS_ORIGINS не задан: в prod перечислите разрешённые источники явно, "
                 "например CORS_ORIGINS=https://app.example (или оставьте список пустым, "
                 "чтобы выключить CORS)."
+            )
+        jwt_secret = self.jwt_secret.get_secret_value() if self.jwt_secret is not None else None
+        if jwt_secret is None and self.app_env == "prod":
+            raise ValueError(
+                "JWT_SECRET не задан: в prod задайте случайный ключ подписи токенов "
+                f"не короче {MIN_JWT_SECRET_LENGTH} символов (например, openssl rand -hex 32)."
+            )
+        if jwt_secret is not None and len(jwt_secret) < MIN_JWT_SECRET_LENGTH:
+            raise ValueError(
+                "JWT_SECRET слишком короткий: ключ подписи токенов должен быть "
+                f"не короче {MIN_JWT_SECRET_LENGTH} символов (например, openssl rand -hex 32)."
+            )
+        if jwt_secret == DEV_JWT_SECRET and self.app_env == "prod":
+            raise ValueError(
+                "JWT_SECRET совпадает с открытым ключом разработки: в prod задайте "
+                "собственный случайный ключ (например, openssl rand -hex 32)."
+            )
+        bot_token = (
+            self.telegram_bot_token.get_secret_value()
+            if self.telegram_bot_token is not None
+            else None
+        )
+        if bot_token is None and self.app_env == "prod":
+            raise ValueError(
+                "TELEGRAM_BOT_TOKEN не задан: в prod укажите токен бота, полученный у @BotFather."
+            )
+        if bot_token is not None and not BOT_TOKEN_PATTERN.fullmatch(bot_token):
+            raise ValueError(
+                "TELEGRAM_BOT_TOKEN имеет неверный формат: ожидается <число>:<непустая часть> — "
+                "скопируйте токен бота у @BotFather целиком."
             )
 
 
@@ -164,12 +236,18 @@ def tooling_settings() -> Settings:
     Те же значения, что у приложения в пустом окружении, заданные явно: значения
     из переменных окружения и `.env` не влияют на результат (аргументы конструктора
     старше всех остальных источников). Команды контракта (экспорт и проверка) поэтому
-    работают при любых настройках — в том числе при `prod` без `CORS_ORIGINS`, с
-    которыми сервис не запускается; сам контракт от настроек не зависит.
+    работают при любых настройках — в том числе при `prod` без `CORS_ORIGINS`,
+    `JWT_SECRET` и `TELEGRAM_BOT_TOKEN`, с которыми сервис не запускается; сам
+    контракт от настроек не зависит.
     """
     return Settings(
         app_env="dev",
         database_url=DEFAULT_DATABASE_URL,
         cors_origins=None,
         log_level="INFO",
+        telegram_bot_token=None,
+        telegram_init_data_max_age_seconds=DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS,
+        jwt_secret=None,
+        jwt_expires_seconds=DEFAULT_JWT_EXPIRES_SECONDS,
+        dev_auth_enabled=False,
     )

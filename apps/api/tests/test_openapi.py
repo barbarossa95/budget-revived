@@ -5,13 +5,15 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 from fastapi import APIRouter, FastAPI
 from pydantic import BaseModel
 
 from app import __version__, cli
+from app.api.auth import INVALID_INIT_DATA_DETAIL
+from app.api.deps import UNAUTHORIZED_DETAIL
 from app.api.router import API_PREFIX
 from app.core import openapi as openapi_module
 from app.core.openapi import (
@@ -22,6 +24,7 @@ from app.core.openapi import (
 )
 from app.core.openapi import check_openapi as check_contract
 from app.core.openapi import export_openapi as export_contract
+from app.core.request_limits import REQUEST_TOO_LARGE_DETAIL
 from app.main import APP_TITLE, create_app
 from tests.helpers import child_environment, make_test_settings
 
@@ -64,9 +67,10 @@ def test_contract_contains_health_operation_with_operation_id() -> None:
 
 
 def test_all_operation_ids_are_unique() -> None:
+    """Идентификаторы в порядке регистрации маршрутов; каждый уникален."""
     identifiers = operation_ids(create_app().openapi())
 
-    assert identifiers == ["getHealth"]
+    assert identifiers == ["getHealth", "postAuthTelegram", "postAuthDev", "getMe"]
     assert len(set(identifiers)) == len(identifiers)
 
 
@@ -172,13 +176,16 @@ def test_check_fails_when_file_is_missing(tmp_path: Path) -> None:
 
 
 def test_check_detects_endpoint_added_without_export(tmp_path: Path) -> None:
+    """Сценарий «Эндпоинт изменён без экспорта»: добавленный маршрут виден в diff как
+    добавленная строка. Путь берётся свободный (`/probes/late`): для настоящего маршрута
+    (`GET /api/me`) его строка была бы общим контекстом, а не добавленной строкой."""
     path = tmp_path / "openapi.json"
     export_to(path)
     changed = create_app(make_test_settings())
     extra = APIRouter()
 
-    @extra.get("/me")
-    async def me() -> dict[str, str]:
+    @extra.get("/probes/late")
+    async def added_late() -> dict[str, str]:
         return {"name": "Имя"}
 
     changed.include_router(extra, prefix=API_PREFIX)
@@ -186,7 +193,7 @@ def test_check_detects_endpoint_added_without_export(tmp_path: Path) -> None:
     result = check_contract(changed, path)
 
     assert result.is_up_to_date is False
-    assert any('"/api/me"' in line for line in diff_lines(result.report, "+"))
+    assert any('"/api/probes/late"' in line for line in diff_lines(result.report, "+"))
 
 
 def test_check_detects_formatting_drift(tmp_path: Path) -> None:
@@ -243,6 +250,225 @@ def test_committed_contract_is_byte_identical_to_the_generated_one() -> None:
 
     assert result.is_up_to_date, result.report
     assert OPENAPI_FILE.read_bytes() == serialize_openapi(create_app()).encode("utf-8")
+
+
+# --- Контракт аутентификации: сценарии требования «Контракт содержит операции аутентификации» ---
+
+# Путь → (метод, operationId, схема тела запроса или `None`).
+AUTH_OPERATIONS = {
+    "/api/auth/telegram": ("post", "postAuthTelegram", "TelegramLoginRequest"),
+    "/api/auth/dev": ("post", "postAuthDev", "DevLoginRequest"),
+    "/api/me": ("get", "getMe", None),
+}
+ERROR_SCHEMA = {"$ref": "#/components/schemas/ErrorResponse"}
+LOGIN_PATHS = ["/api/auth/telegram", "/api/auth/dev"]
+
+# Операция `GET /api/health` в том виде, в каком она вошла в контракт (`bootstrap-be`):
+# новые маршруты её не меняют.
+HEALTH_PATH_ITEM_BEFORE_AUTH: dict[str, Any] = {
+    "get": {
+        "summary": "Проверка здоровья",
+        "description": "Проверяет, что API отвечает и база данных выполняет запросы (`SELECT 1`).",
+        "operationId": "getHealth",
+        "responses": {
+            "200": {
+                "description": "Successful Response",
+                "content": {
+                    "application/json": {"schema": {"$ref": "#/components/schemas/HealthResponse"}}
+                },
+            },
+            "503": {
+                "description": "База данных недоступна",
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": "#/components/schemas/HealthDegradedResponse"}
+                    }
+                },
+            },
+        },
+    }
+}
+
+
+def committed_contract() -> dict[str, Any]:
+    """Контракт из репозитория — тот, из которого генерируется клиент фронтенда."""
+    contract: dict[str, Any] = json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))
+    return contract
+
+
+def operation_of(contract: dict[str, Any], path: str, method: str) -> dict[str, Any]:
+    operation: dict[str, Any] = contract["paths"][path][method]
+    return operation
+
+
+def json_schema_of(part: dict[str, Any]) -> dict[str, Any]:
+    """Схема JSON в теле запроса или ответа операции."""
+    schema: dict[str, Any] = part["content"]["application/json"]["schema"]
+    return schema
+
+
+def schema_of(contract: dict[str, Any], name: str) -> dict[str, Any]:
+    schema: dict[str, Any] = contract["components"]["schemas"][name]
+    return schema
+
+
+def test_contract_contains_authentication_operations() -> None:
+    """Сценарий «Файл контракта актуален»: три новые операции с заданными `operationId`,
+    схемами тела запроса и ответа."""
+    contract = committed_contract()
+
+    for path, (method, operation_id, request_schema) in AUTH_OPERATIONS.items():
+        operation = operation_of(contract, path, method)
+        assert operation["operationId"] == operation_id, path
+        if request_schema is None:
+            assert "requestBody" not in operation, path
+        else:
+            assert json_schema_of(operation["requestBody"]) == {
+                "$ref": f"#/components/schemas/{request_schema}"
+            }, path
+        assert operation["responses"]["200"]["description"] == "Successful Response", path
+
+
+def test_contract_contains_authentication_schemas() -> None:
+    """Схемы запроса и ответа аутентификации: состав полей, обязательность и пределы."""
+    contract = committed_contract()
+
+    assert set(schema_of(contract, "TelegramLoginRequest")["properties"]) == {"init_data"}
+    assert schema_of(contract, "TelegramLoginRequest")["required"] == ["init_data"]
+    assert schema_of(contract, "TelegramLoginRequest")["properties"]["init_data"] == {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 8192,
+        "title": "Init Data",
+    }
+    assert schema_of(contract, "DevLoginRequest")["required"] == ["telegram_id"]
+    assert schema_of(contract, "DevLoginRequest")["properties"]["telegram_id"] == {
+        "type": "integer",
+        "exclusiveMinimum": 0.0,
+        "title": "Telegram Id",
+    }
+    assert schema_of(contract, "DevLoginRequest")["properties"]["name"] == {
+        "anyOf": [
+            {"type": "string", "maxLength": 255, "minLength": 1},
+            {"type": "null"},
+        ],
+        "title": "Name",
+    }
+    assert schema_of(contract, "UserResponse") == {
+        "type": "object",
+        "title": "UserResponse",
+        "description": "Пользователь, которому выдан токен.",
+        "properties": {
+            "id": {"type": "string", "format": "uuid", "title": "Id"},
+            "name": {"type": "string", "title": "Name"},
+            "telegram_id": {"type": "integer", "title": "Telegram Id"},
+        },
+        "required": ["id", "name", "telegram_id"],
+    }
+    assert schema_of(contract, "TokenResponse")["required"] == [
+        "access_token",
+        "token_type",
+        "expires_in",
+        "user",
+    ]
+    assert schema_of(contract, "TokenResponse")["properties"]["token_type"] == {
+        "type": "string",
+        "const": "Bearer",
+        "title": "Token Type",
+    }
+    assert schema_of(contract, "TokenResponse")["properties"]["user"] == {
+        "$ref": "#/components/schemas/UserResponse"
+    }
+    assert schema_of(contract, "TokenResponse")["properties"]["expires_in"] == {
+        "type": "integer",
+        "title": "Expires In",
+    }
+    assert schema_of(contract, "ErrorResponse") == {
+        "type": "object",
+        "title": "ErrorResponse",
+        "description": 'Тело ошибки в проектной форме: `{"detail": "<сообщение>"}`.',
+        "properties": {"detail": {"type": "string", "title": "Detail"}},
+        "required": ["detail"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("path", "code", "description"),
+    [
+        ("/api/auth/telegram", "401", INVALID_INIT_DATA_DETAIL),
+        ("/api/me", "401", UNAUTHORIZED_DETAIL),
+        (
+            "/api/auth/dev",
+            "404",
+            "Заглушка выключена: включена только при APP_ENV=dev и DEV_AUTH_ENABLED=true",
+        ),
+        ("/api/auth/telegram", "413", REQUEST_TOO_LARGE_DETAIL),
+        ("/api/auth/dev", "413", REQUEST_TOO_LARGE_DETAIL),
+    ],
+)
+def test_error_responses_are_documented_with_project_error_model(
+    path: str, code: str, description: str
+) -> None:
+    """Коды 401 (вход и `/me`), 404 (заглушка) и 413 (оба POST) описаны с моделью ошибки."""
+    method, _, _ = AUTH_OPERATIONS[path]
+    response = operation_of(committed_contract(), path, method)["responses"][code]
+
+    assert response["description"] == description
+    assert json_schema_of(response) == ERROR_SCHEMA
+
+
+def test_security_scheme_is_declared_once_and_only_for_protected_routes() -> None:
+    """Сценарий «Схема в контракте»: `GET /api/me` объявляет схему `HTTPBearer`, операции
+    входа обходятся без авторизации; схема безопасности в контракте ровно одна."""
+    contract = committed_contract()
+
+    assert contract["components"]["securitySchemes"] == {
+        "HTTPBearer": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}
+    }
+    for path, (method, _, _) in AUTH_OPERATIONS.items():
+        expected: list[dict[str, list[str]]] | None = (
+            [{"HTTPBearer": []}] if path == "/api/me" else None
+        )
+        assert operation_of(contract, path, method).get("security") == expected, path
+    protected = [
+        operation["operationId"]
+        for path_item in contract["paths"].values()
+        for operation in path_item.values()
+        if isinstance(operation, dict) and "security" in operation
+    ]
+    assert protected == ["getMe"]
+    assert "security" not in operation_of(contract, "/api/health", "get")
+
+
+def test_health_operation_is_unchanged_by_authentication_endpoints() -> None:
+    """Сценарий «Прежние идентификаторы не изменились»: `GET /api/health` — тот же `getHealth`
+    с прежними параметрами, идентификатором и ответами."""
+    contract = committed_contract()
+
+    assert contract["paths"]["/api/health"] == HEALTH_PATH_ITEM_BEFORE_AUTH
+    assert contract["info"] == {"title": APP_TITLE, "version": __version__}
+
+
+@pytest.mark.parametrize("dev_auth_enabled", [False, True], ids=["stub-off", "stub-on"])
+def test_contract_is_the_same_in_dev_and_prod(tmp_path: Path, dev_auth_enabled: bool) -> None:
+    """Сценарий «Контракт одинаков в любом окружении»: экспорт не зависит от `APP_ENV`
+    и `DEV_AUTH_ENABLED` и всегда содержит заглушку входа с описанным ответом 404."""
+    exports = []
+    for app_env in ("dev", "test", "prod"):
+        path = tmp_path / f"{app_env}.json"
+        exports.append(
+            export_contract(
+                create_app(make_test_settings(app_env=app_env, dev_auth_enabled=dev_auth_enabled)),
+                path,
+            )
+        )
+
+    assert len(set(exports)) == 1
+    assert exports[0] == OPENAPI_FILE.read_text(encoding="utf-8")
+    contract = json.loads(exports[0])
+    stub = operation_of(contract, "/api/auth/dev", "post")
+    assert stub["operationId"] == "postAuthDev"
+    assert json_schema_of(stub["responses"]["404"]) == ERROR_SCHEMA
 
 
 class ProbeCreateRequest(BaseModel):

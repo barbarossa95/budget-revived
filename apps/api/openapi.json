@@ -1,6 +1,61 @@
 {
   "components": {
     "schemas": {
+      "DevLoginRequest": {
+        "description": "Тело заглушки входа для разработки: пользователь задаётся идентификатором Telegram.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "telegram_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Telegram Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "telegram_id"
+        ],
+        "title": "DevLoginRequest",
+        "type": "object"
+      },
+      "ErrorResponse": {
+        "description": "Тело ошибки в проектной форме: `{\"detail\": \"<сообщение>\"}`.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ErrorResponse",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
       "HealthDegradedResponse": {
         "description": "Сервис отвечает, но база данных недоступна.",
         "properties": {
@@ -42,6 +97,123 @@
         ],
         "title": "HealthResponse",
         "type": "object"
+      },
+      "TelegramLoginRequest": {
+        "description": "Тело входа: данные `initData` Mini App в том виде, в каком их прислал Telegram.",
+        "properties": {
+          "init_data": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data",
+            "type": "string"
+          }
+        },
+        "required": [
+          "init_data"
+        ],
+        "title": "TelegramLoginRequest",
+        "type": "object"
+      },
+      "TokenResponse": {
+        "description": "Токен доступа и пользователь, которому он выдан.",
+        "properties": {
+          "access_token": {
+            "title": "Access Token",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "token_type": {
+            "const": "Bearer",
+            "title": "Token Type",
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserResponse"
+          }
+        },
+        "required": [
+          "access_token",
+          "token_type",
+          "expires_in",
+          "user"
+        ],
+        "title": "TokenResponse",
+        "type": "object"
+      },
+      "UserResponse": {
+        "description": "Пользователь, которому выдан токен.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "telegram_id": {
+            "title": "Telegram Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "telegram_id"
+        ],
+        "title": "UserResponse",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "bearerFormat": "JWT",
+        "scheme": "bearer",
+        "type": "http"
       }
     }
   },
@@ -51,6 +223,124 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/auth/dev": {
+      "post": {
+        "description": "Заглушка входа без Telegram для локальной разработки: создаёт или обновляет пользователя с заданным `telegram_id` и выдаёт токен доступа — в той же форме, что и `POST /api/auth/telegram`. Отвечает 404, пока одновременно не заданы `APP_ENV=dev` и `DEV_AUTH_ENABLED=true`.",
+        "operationId": "postAuthDev",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Заглушка выключена: включена только при APP_ENV=dev и DEV_AUTH_ENABLED=true"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Тело запроса превышает 64 КиБ"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Вход для разработки (только при APP_ENV=dev и DEV_AUTH_ENABLED=true)"
+      }
+    },
+    "/api/auth/telegram": {
+      "post": {
+        "description": "Проверяет подпись и свежесть `initData` Mini App, создаёт или обновляет пользователя\nи выдаёт токен доступа.\n\nЛюбой отказ — один и тот же 401: причина (код) пишется в журнал и не раскрывается\nклиенту. Без токена бота вход закрыт (fail closed).",
+        "operationId": "postAuthTelegram",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TelegramLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительные данные входа Telegram"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Тело запроса превышает 64 КиБ"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Вход по данным Telegram"
+      }
+    },
     "/api/health": {
       "get": {
         "description": "Проверяет, что API отвечает и база данных выполняет запросы (`SELECT 1`).",
@@ -78,6 +368,40 @@
           }
         },
         "summary": "Проверка здоровья"
+      }
+    },
+    "/api/me": {
+      "get": {
+        "description": "Возвращает пользователя, которому выдан токен из заголовка `Authorization: Bearer`.",
+        "operationId": "getMe",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Текущий пользователь"
       }
     }
   }

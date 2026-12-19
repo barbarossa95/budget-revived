@@ -14,6 +14,7 @@ from app.core.config import Settings
 from app.core.db import Database, restrict_created_files
 from app.core.errors import describe_exception
 from app.core.openapi import generate_operation_id
+from app.core.request_limits import BodySizeLimitMiddleware
 
 APP_TITLE = "Budgen Revived API"
 APP_LOGGER_NAME = "app"
@@ -61,8 +62,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     Сборка не проверяет, пригодны ли настройки для запуска сервиса: приложение
     собирают и без запуска (экспорт и проверка контракта). Настройки, с которыми
-    сервис не должен работать (в `prod` не задан `CORS_ORIGINS`), отвергаются
-    при старте — в lifespan.
+    сервис не должен работать (в `prod` не задан `CORS_ORIGINS`, `JWT_SECRET` или
+    `TELEGRAM_BOT_TOKEN`), отвергаются при старте — в lifespan.
     """
     settings = settings if settings is not None else Settings()
     _configure_logging(settings.log_level)
@@ -76,6 +77,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # причина должна быть видна отдельной строкой.
             logger.error("Запуск остановлен: %s", error)
             raise
+        if settings.jwt_secret is None:
+            # Вне `prod` это разрешено, но токены подписываются открытым ключом
+            # разработки — молчать об этом нельзя.
+            logger.warning(
+                "JWT_SECRET не задан: токены доступа подписываются открытым ключом разработки. "
+                "Задайте JWT_SECRET (например, openssl rand -hex 32) везде, "
+                "кроме локальной разработки."
+            )
         restrict_created_files()
         database = Database(settings.database_url)
         app.state.database = database
@@ -96,7 +105,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Телеметрия не настраивается по переменным окружения (`FASTAPI_OTEL_AUTO_CONFIGURE`):
         # экспорт настраивается только явно.
         telemetry={"auto_configure": False},
+        # Лимит тела задаёт собственный middleware ниже; встроенный `max_body_size`
+        # не используется (см. `BodySizeLimitMiddleware`).
     )
+    # `add_middleware` ставит middleware внешним: добавленный первым остаётся внутренним.
+    # Лимит тела добавляется раньше CORS, чтобы CORS остался внешним и ответ 413
+    # получал заголовки CORS.
+    app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.effective_cors_origins,
@@ -104,6 +119,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     app.add_exception_handler(Exception, unhandled_exception_handler)
+    # Настройки, с которыми собрано приложение, — для зависимостей запроса (`get_settings`).
+    app.state.settings = settings
     app.include_router(api_router, prefix=API_PREFIX)
     return app
 

@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from tests.helpers import (
     ALEMBIC_DIR,
     BASE_URL,
     DATA_DIR,
+    Api,
     make_test_settings,
     run_alembic,
     running,
@@ -93,6 +95,24 @@ def make_settings(database_url: str) -> MakeSettings:
 @pytest.fixture
 def app(make_settings: MakeSettings) -> FastAPI:
     return create_app(make_settings())
+
+
+@pytest.fixture
+def api(make_settings: MakeSettings) -> Api:
+    """Клиент к приложению с отклонениями настроек: `async with api(jwt_secret=None) as …`.
+
+    База — сессионная (схема из миграций), lifespan выполнен — как у фикстуры `client`.
+    """
+
+    @asynccontextmanager
+    async def open_api(**overrides: Any) -> AsyncIterator[tuple[FastAPI, httpx.AsyncClient]]:
+        app = create_app(make_settings(**overrides))
+        async with running(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+                yield app, client
+
+    return open_api
 
 
 @pytest_asyncio.fixture

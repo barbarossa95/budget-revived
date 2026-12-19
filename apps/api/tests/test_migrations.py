@@ -1,5 +1,6 @@
 """Тесты конвейера миграций Alembic."""
 
+import ast
 import shutil
 import sqlite3
 import subprocess
@@ -8,8 +9,10 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from sqlalchemy.dialects import sqlite
 
 from app.core.db import PRIVATE_DIRECTORY_MODE
+from app.models.user import User
 from tests.helpers import (
     ALEMBIC_DIR,
     API_DIR,
@@ -21,6 +24,9 @@ from tests.helpers import (
     sqlite_tables,
     sqlite_url,
 )
+
+# Таблицы чистой базы после `upgrade head`: служебная таблица Alembic и таблицы ревизий.
+TABLES_AT_HEAD = ["alembic_version", "users"]
 
 # Однодневная модель: живёт только во временном каталоге и в метаданных дочернего
 # процесса, поэтому в реальном приложении и в контракте ничего не появляется.
@@ -158,6 +164,29 @@ def revision_files(project: Path) -> list[Path]:
     return sorted((project / "alembic" / "versions").glob("*.py"))
 
 
+def migration_functions(path: Path) -> dict[str, list[str]]:
+    """Операторы верхнего уровня `upgrade` и `downgrade` ревизии (без docstring) — по именам.
+
+    У пустой ревизии в каждой функции только `pass`.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    functions: dict[str, list[str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in ("upgrade", "downgrade"):
+            body = node.body[1:] if ast.get_docstring(node) is not None else node.body
+            functions[node.name] = [type(statement).__name__ for statement in body]
+    return functions
+
+
+def repository_alembic_files() -> list[str]:
+    """Файлы каталога миграций репозитория (без байткода): тест не должен их менять."""
+    return sorted(
+        str(path.relative_to(ALEMBIC_DIR))
+        for path in ALEMBIC_DIR.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    )
+
+
 def table_columns(database_file: Path, table: str) -> list[tuple[str, str, int, str | None]]:
     """Колонки таблицы: имя, тип, обязательность (`notnull`) и значение по умолчанию."""
     return [
@@ -195,22 +224,79 @@ def unique_constraint_columns(database_file: Path, table: str) -> set[str]:
     }
 
 
-def test_upgrade_head_on_clean_database_creates_only_alembic_table(tmp_path: Path) -> None:
+def test_upgrade_head_on_clean_database_creates_users_table(tmp_path: Path) -> None:
+    """Чистая база после `upgrade head`: служебная таблица Alembic и таблицы всех ревизий."""
     database_file = tmp_path / "clean" / "app.db"
 
     result = run_alembic(sqlite_url(database_file), "upgrade", "head")
 
     assert result.returncode == 0, result.stderr
-    assert sqlite_tables(database_file) == ["alembic_version"]
+    assert sqlite_tables(database_file) == TABLES_AT_HEAD
 
 
 def test_downgrade_base_on_clean_database_succeeds(tmp_path: Path) -> None:
-    url = sqlite_url(tmp_path / "clean" / "app.db")
+    database_file = tmp_path / "clean" / "app.db"
+    url = sqlite_url(database_file)
     assert run_alembic(url, "upgrade", "head").returncode == 0
 
     result = run_alembic(url, "downgrade", "base")
 
     assert result.returncode == 0, result.stderr
+    # Осталась только служебная таблица Alembic: откат снимает все ревизии.
+    assert sqlite_tables(database_file) == ["alembic_version"]
+
+
+# Колонки `users` после миграции: имя, тип, обязательность, значение по умолчанию.
+USERS_COLUMNS = [
+    ("id", "CHAR(32)", 1, None),
+    ("telegram_id", "BIGINT", 1, None),
+    ("name", "VARCHAR(255)", 1, None),
+    ("created_at", "DATETIME", 1, "CURRENT_TIMESTAMP"),
+    ("updated_at", "DATETIME", 1, "CURRENT_TIMESTAMP"),
+]
+
+
+def test_users_table_schema_matches_the_model(tmp_path: Path) -> None:
+    """Первая ревизия создаёт таблицу, описанную моделью: колонки и типы (`pragma_table_info`),
+    имена ограничений по соглашению `Base`; уникальность `telegram_id` держит сама база."""
+    database_file = tmp_path / "schema" / "app.db"
+    assert run_alembic(sqlite_url(database_file), "upgrade", "head").returncode == 0
+
+    assert table_columns(database_file, "users") == USERS_COLUMNS
+    dialect = sqlite.dialect()
+    model_types = {
+        column.name: column.type.compile(dialect=dialect) for column in User.__table__.columns
+    }
+    assert {name: kind for name, kind, _, _ in table_columns(database_file, "users")} == model_types
+
+    definition = table_definition(database_file, "users")
+    assert "CONSTRAINT pk_users PRIMARY KEY (id)" in definition
+    assert "CONSTRAINT uq_users_telegram_id UNIQUE (telegram_id)" in definition
+    assert unique_constraint_columns(database_file, "users") == {"telegram_id"}
+
+    with closing(sqlite3.connect(database_file)) as connection:
+        connection.execute(
+            "INSERT INTO users (id, telegram_id, name) VALUES (?, ?, ?)", ("a" * 32, 1, "Иван")
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO users (id, telegram_id, name) VALUES (?, ?, ?)", ("b" * 32, 1, "Пётр")
+            )
+
+
+def test_downgrade_base_removes_users_table(tmp_path: Path) -> None:
+    """Откат первой ревизии удаляет `users`; повторное применение создаёт её снова."""
+    database_file = tmp_path / "downgrade" / "app.db"
+    url = sqlite_url(database_file)
+    assert run_alembic(url, "upgrade", "head").returncode == 0
+    assert sqlite_tables(database_file) == TABLES_AT_HEAD
+
+    reverted = run_alembic(url, "downgrade", "base")
+
+    assert reverted.returncode == 0, reverted.stderr
+    assert sqlite_tables(database_file) == ["alembic_version"]
+    assert run_alembic(url, "upgrade", "head").returncode == 0
+    assert sqlite_tables(database_file) == TABLES_AT_HEAD
 
 
 def test_alembic_ini_is_ascii_only() -> None:
@@ -227,7 +313,7 @@ def test_alembic_works_under_c_locale(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert sqlite_tables(database_file) == ["alembic_version"]
+    assert sqlite_tables(database_file) == TABLES_AT_HEAD
 
 
 def test_alembic_runs_from_repository_root(tmp_path: Path) -> None:
@@ -244,7 +330,7 @@ def test_alembic_runs_from_repository_root(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert sqlite_tables(database_file) == ["alembic_version"]
+    assert sqlite_tables(database_file) == TABLES_AT_HEAD
 
 
 def test_migrations_create_database_for_owner_only(tmp_path: Path) -> None:
@@ -267,8 +353,10 @@ def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
     применение и откат. Всё — во временном каталоге и временной базе."""
     database_file = tmp_path / "db" / "app.db"
     url = sqlite_url(database_file)
+    repository_files = repository_alembic_files()
 
-    # 1. Первая миграция по новой модели применима сразу после генерации.
+    # 1. Первая миграция по новой модели применима сразу после генерации. Вместе с
+    #    однодневной моделью создаётся и `users`: `env.py` импортирует модели приложения.
     write_model(sandbox, PROBE_MODEL_V1)
     created = run_with_model(sandbox, url, "revision", "--autogenerate", "-m", "create probe")
     assert created.returncode == 0, created.stderr
@@ -277,7 +365,7 @@ def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
 
     applied = run_with_model(sandbox, url, "upgrade", "head")
     assert applied.returncode == 0, applied.stderr
-    assert sqlite_tables(database_file) == ["alembic_version", "probe"]
+    assert sqlite_tables(database_file) == ["alembic_version", "probe", "users"]
     assert table_columns(database_file, "probe") == PROBE_COLUMNS_V1
     # Имена ограничений — по единому соглашению `Base`: на них ссылаются следующие миграции.
     assert "CONSTRAINT pk_probe PRIMARY KEY (id)" in table_definition(database_file, "probe")
@@ -318,7 +406,38 @@ def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
     assert "CREATE TABLE probe" in offline.stdout
 
     # В репозитории не остаётся ни ревизий, ни других артефактов.
-    assert not (ALEMBIC_DIR / "versions").exists()
+    assert repository_alembic_files() == repository_files
+
+
+def test_autogeneration_on_migrated_database_produces_empty_revision(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """Миграция и модель не разошлись: повторная автогенерация на базе, доведённой до `head`
+    (в песочнице с копией настоящих ревизий), создаёт ровно один новый файл с пустыми
+    `upgrade` и `downgrade`. Alembic всегда создаёт файл — поэтому критерий такой."""
+    shutil.copytree(
+        ALEMBIC_DIR / "versions",
+        sandbox / "alembic" / "versions",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    database_file = tmp_path / "db" / "app.db"
+    url = sqlite_url(database_file)
+    existing = revision_files(sandbox)
+    repository_files = repository_alembic_files()
+    assert existing, "в репозитории должна быть хотя бы одна ревизия"
+
+    upgraded = run_alembic(url, "upgrade", "head", cwd=sandbox)
+    assert upgraded.returncode == 0, upgraded.stderr
+    assert sqlite_tables(database_file) == TABLES_AT_HEAD
+
+    generated = run_alembic(
+        url, "revision", "--autogenerate", "-m", "check schema drift", cwd=sandbox
+    )
+
+    assert generated.returncode == 0, generated.stderr
+    (new,) = [path for path in revision_files(sandbox) if path not in existing]
+    assert migration_functions(new) == {"upgrade": ["Pass"], "downgrade": ["Pass"]}
+    assert repository_alembic_files() == repository_files
 
 
 def test_failed_batch_migration_is_rolled_back_completely_and_retry_succeeds(

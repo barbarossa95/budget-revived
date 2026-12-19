@@ -282,16 +282,20 @@ def operation_ids(app: FastAPI) -> dict[str, str]:
 
 
 def test_adding_routes_keeps_existing_operation_ids() -> None:
-    # `/health` уже занят настоящим маршрутом, поэтому проверяем на пробных путях.
-    before = operation_ids(app_with_probe_routes(["/me", "/auth/dev"]))
+    # Все настоящие пути уже заняты (`/health`, `/me`, `/auth/dev` и другие), поэтому
+    # проверяем на свободных пробных путях.
+    before = operation_ids(app_with_probe_routes(["/probes/a", "/probes/b"]))
     after = operation_ids(
-        app_with_probe_routes(["/me", "/auth/dev", "/accounts", "/accounts/{account_id}"])
+        app_with_probe_routes(["/probes/a", "/probes/b", "/accounts", "/accounts/{account_id}"])
     )
 
     assert before == {
         "/api/health": "getHealth",
+        "/api/auth/telegram": "postAuthTelegram",
+        "/api/auth/dev": "postAuthDev",
         "/api/me": "getMe",
-        "/api/auth/dev": "getAuthDev",
+        "/api/probes/a": "getProbesA",
+        "/api/probes/b": "getProbesB",
     }
     assert after == before | {
         "/api/accounts": "getAccounts",

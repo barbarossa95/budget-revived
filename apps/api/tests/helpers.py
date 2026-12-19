@@ -9,12 +9,15 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, closing
 from pathlib import Path
 from typing import Any, cast
 
+import httpx
 from fastapi import FastAPI
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.db import Database
 from app.main import create_app
+from app.models.user import User
 
 API_DIR = Path(__file__).resolve().parents[1]
 ALEMBIC_DIR = API_DIR / "alembic"
@@ -27,6 +30,11 @@ DEFAULT_CORS_ORIGINS = ["http://localhost:5173"]
 # никогда не затрагивается.
 DEFAULT_TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
+# Токен бота и ключ подписи для тестов: фиктивные значения вида настоящих (ключ не короче
+# минимума HS256, чтобы PyJWT не предупреждал о нём). Не секреты.
+TEST_BOT_TOKEN = "1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"  # noqa: S105 — фиктивный токен
+TEST_JWT_SECRET = "test-jwt-secret-0123456789abcdef0123456789abcdef"  # noqa: S105 — фиктивный ключ
+
 # mypy собирает сигнатуру __init__ из полей модели и не видит служебных аргументов
 # pydantic-settings (`_env_file`), поэтому вызов типизируем вручную.
 load_settings: Callable[..., Settings] = Settings
@@ -38,12 +46,19 @@ def settings(**values: Any) -> Settings:
 
 
 def make_test_settings(**overrides: Any) -> Settings:
-    """Настройки по умолчанию для тестов (`test`, без лишних логов) с отклонениями."""
+    """Настройки по умолчанию для тестов (`test`, без лишних логов) с отклонениями.
+
+    Токен бота и ключ JWT — тестовые (производственный код проверяет их так же,
+    как настоящие), заглушка входа по умолчанию выключена.
+    """
     values: dict[str, Any] = {
         "app_env": "test",
         "database_url": DEFAULT_TEST_DATABASE_URL,
         "cors_origins": list(DEFAULT_CORS_ORIGINS),
         "log_level": "WARNING",
+        "telegram_bot_token": TEST_BOT_TOKEN,
+        "jwt_secret": TEST_JWT_SECRET,
+        "dev_auth_enabled": False,
     }
     values.update(overrides)
     return settings(**values)
@@ -60,11 +75,19 @@ def sqlite_url(path: Path) -> str:
 def child_environment(**variables: str) -> dict[str, str]:
     """Окружение дочернего процесса: как у теста, но с заданными переменными приложения.
 
-    `CORS_ORIGINS` не наследуется: проверки запуска и команд без этой переменной
-    не должны зависеть от оболочки, в которой запущен pytest.
+    `CORS_ORIGINS` и переменные аутентификации не наследуются: проверки запуска и
+    команд без них не должны зависеть от оболочки, в которой запущен pytest.
     """
     environment = dict(os.environ)
-    environment.pop("CORS_ORIGINS", None)
+    for name in (
+        "CORS_ORIGINS",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_INIT_DATA_MAX_AGE_SECONDS",
+        "JWT_SECRET",
+        "JWT_EXPIRES_SECONDS",
+        "DEV_AUTH_ENABLED",
+    ):
+        environment.pop(name, None)
     environment.update(variables)
     return environment
 
@@ -128,6 +151,10 @@ def get_database(app: FastAPI) -> Database:
     return database
 
 
+# Клиент к приложению, собранному с отклонениями настроек (фикстура `api` в conftest.py).
+Api = Callable[..., AbstractAsyncContextManager[tuple[FastAPI, "httpx.AsyncClient"]]]
+
+
 @asynccontextmanager
 async def running(app: FastAPI) -> AsyncIterator[None]:
     """Запускает приложение (выполняет lifespan) и корректно останавливает его."""
@@ -141,3 +168,13 @@ async def app_session(app: FastAPI) -> AsyncIterator[AsyncSession]:
     """Сессия из фабрики, созданной приложением при старте."""
     async with get_database(app).session_factory() as session:
         yield session
+
+
+async def count_users(app: FastAPI, telegram_id: int) -> int:
+    """Сколько строк `users` с таким `telegram_id` в базе приложения.
+
+    База у тестов общая, поэтому счёт всегда идёт по своему уникальному `telegram_id`.
+    """
+    statement = select(func.count()).select_from(User).where(User.telegram_id == telegram_id)
+    async with app_session(app) as session:
+        return (await session.execute(statement)).scalar_one()
