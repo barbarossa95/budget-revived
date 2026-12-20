@@ -5,8 +5,7 @@ import { useRef, useState } from 'react';
 
 import { usePostAuthDev } from '../../shared/api/generated';
 import type { DevLoginRequest } from '../../shared/api/generated/model';
-import { getErrorMessage } from '../../shared/api/errors';
-import { ApiError } from '../../shared/api/mutator';
+import { getErrorMessage, isApiError } from '../../shared/api/errors';
 import { startSession } from './AuthProvider';
 import { AuthScreen } from './AuthScreens';
 import { LOGIN_ACTION_LABEL, LOGIN_HEADING } from './messages';
@@ -48,9 +47,6 @@ interface DevLoginFormValues {
   telegram_id: number;
   name?: string;
 }
-
-const isApiError = (error: unknown, status: number): boolean =>
-  error instanceof ApiError && error.kind === 'http' && error.status === status;
 
 /** Сообщение об ошибке входа: 404 и 422 — свои тексты, остальное — общее правило ошибок. */
 const getDevLoginErrorMessage = (error: unknown): string => {

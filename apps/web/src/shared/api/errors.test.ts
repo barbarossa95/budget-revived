@@ -1,5 +1,10 @@
 import type { HealthDegradedResponse } from './generated/model';
-import { getErrorMessage, REQUEST_FAILED_MESSAGE, SERVER_UNREACHABLE_MESSAGE } from './errors';
+import {
+  getErrorMessage,
+  isApiError,
+  REQUEST_FAILED_MESSAGE,
+  SERVER_UNREACHABLE_MESSAGE,
+} from './errors';
 import { ApiError, customInstance } from './mutator';
 
 const degraded: HealthDegradedResponse = { status: 'degraded', database: 'unavailable' };
@@ -118,6 +123,32 @@ describe('общее правило ошибок', () => {
     for (const message of [SERVER_UNREACHABLE_MESSAGE, REQUEST_FAILED_MESSAGE]) {
       expect(message).toMatch(/^[А-Яа-яЁё ,.…]+$/);
     }
+  });
+
+  it('isApiError: ошибка — ответ API ровно с этим кодом состояния', () => {
+    // Тело и его форма не важны — только вид ошибки и код.
+    expect(isApiError(new ApiError('http', 404, { detail: 'Not Found' }), 404)).toBe(true);
+    expect(isApiError(new ApiError('http', 404), 404)).toBe(true);
+    expect(isApiError(new ApiError('http', 409), 409)).toBe(true);
+
+    // Другой код состояния — не тот отказ.
+    expect(isApiError(new ApiError('http', 404), 409)).toBe(false);
+    expect(isApiError(new ApiError('http', 500), 404)).toBe(false);
+    // Сетевой сбой кода не имеет — даже с истёкшим временем ожидания.
+    expect(isApiError(new ApiError('network', null, undefined, { timedOut: true }), 404)).toBe(
+      false,
+    );
+    expect(
+      isApiError(new ApiError('network', null, undefined, { cause: new TypeError('x') }), 404),
+    ).toBe(false);
+  });
+
+  it('isApiError: постороннее значение — не ответ API (в том числе похожая по тексту ошибка)', () => {
+    expect(isApiError(new TypeError('Failed to fetch'), 404)).toBe(false);
+    expect(isApiError(new Error('Сервер отклонил запрос (код 404).'), 404)).toBe(false);
+    expect(isApiError({ kind: 'http', status: 404 }, 404)).toBe(false);
+    expect(isApiError(undefined, 404)).toBe(false);
+    expect(isApiError(null, 404)).toBe(false);
   });
 
   it('ошибки из точки отправки при замоканном fetch получают те же сообщения', async () => {

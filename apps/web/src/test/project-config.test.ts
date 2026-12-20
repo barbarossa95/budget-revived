@@ -139,6 +139,11 @@ describe('README описывает вход в веб-клиент', () => {
     expect(section).toMatch(/25 секунд/);
     expect(section).toContain('/api/auth/telegram');
     expect(section).toContain('/api/auth/dev');
+    // Повторное открытие Mini App входит заново (правило «один раз за запуск» сбрасывается
+    // перезагрузкой), а SDK кэширует параметры запуска с initData в sessionStorage.
+    expect(section).toMatch(/повторного открытия или перезагрузки/);
+    expect(section).toContain('tapps/launchParams');
+    expect(section).toContain('sessionStorage');
     // Запуск в обычном браузере: тот же экран описан и в разделе «Запуск».
     expect(readme).toMatch(/Откройте приложение в Telegram/);
   });

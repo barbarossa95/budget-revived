@@ -1,5 +1,6 @@
-import { QueryClient, useQuery } from '@tanstack/react-query';
+import { QueryClient, onlineManager, useMutation, useQuery } from '@tanstack/react-query';
 import { waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
 
 import { renderApp } from '../test/render';
 import { tokenStorage } from '../shared/auth/tokenStorage';
@@ -58,17 +59,33 @@ function AttemptsProbe({ queryFn }: { queryFn: () => Promise<unknown> }) {
   return null;
 }
 
+/** Мутация, которая отправляется при монтировании и всегда отклоняется; считает вызовы через замоканную функцию. */
+function AttemptsMutationProbe({ mutationFn }: { mutationFn: () => Promise<unknown> }) {
+  const { mutate } = useMutation({ mutationKey: ['attempts-mutation'], mutationFn });
+  useEffect(() => {
+    mutate(undefined);
+  }, [mutate]);
+  return null;
+}
+
+/** Запрос текущего пользователя через настоящий сгенерированный хук и точку отправки. */
+function MeProbe({ retryDelay }: { retryDelay?: number } = {}) {
+  useGetMe({ query: retryDelay === undefined ? undefined : { retryDelay } });
+  return null;
+}
+
+/** Рендерит запрос с настоящими умолчаниями приложения, который всегда отклоняется заданной ошибкой. */
+const renderRejectingQuery = (error: Error) => {
+  const queryFn = vi.fn().mockRejectedValue(error);
+  const queryClient = new QueryClient(queryClientConfig);
+  renderApp(<AttemptsProbe queryFn={queryFn} />, { queryClient });
+  return { queryFn, queryClient };
+};
+
+const settle = (queryClient: QueryClient) =>
+  waitFor(() => expect(queryClient.getQueryState(['attempts'])?.status).toBe('error'));
+
 describe('Запросы с настоящими умолчаниями приложения', () => {
-  const renderRejectingQuery = (error: Error) => {
-    const queryFn = vi.fn().mockRejectedValue(error);
-    const queryClient = new QueryClient(queryClientConfig);
-    renderApp(<AttemptsProbe queryFn={queryFn} />, { queryClient });
-    return { queryFn, queryClient };
-  };
-
-  const settle = (queryClient: QueryClient) =>
-    waitFor(() => expect(queryClient.getQueryState(['attempts'])?.status).toBe('error'));
-
   it('Ответ 4xx (404): ровно одна попытка — второй запрос не отправляется', async () => {
     const { queryFn, queryClient } = renderRejectingQuery(httpError(404));
 
@@ -102,11 +119,61 @@ describe('Запросы с настоящими умолчаниями прил
   });
 });
 
-/** Запрос текущего пользователя через настоящий сгенерированный хук и точку отправки. */
-function MeProbe() {
-  useGetMe();
-  return null;
-}
+describe('Режим сети: запросы не ждут появления сети', () => {
+  afterEach(() => {
+    onlineManager.setOnline(true);
+  });
+
+  it('Умолчания приложения: запросы и мутации выполняются и при navigator.onLine === false', () => {
+    expect(queryClientConfig.defaultOptions?.queries?.networkMode).toBe('always');
+    expect(queryClientConfig.defaultOptions?.mutations?.networkMode).toBe('always');
+  });
+
+  it('Вне сети запрос с настоящими умолчаниями приложения отправляется и завершается ошибкой, а не ждёт сети', async () => {
+    onlineManager.setOnline(false);
+    const { queryFn, queryClient } = renderRejectingQuery(networkError());
+
+    await settle(queryClient);
+
+    // Исходная попытка и один повтор — обе отправлены без ожидания сети.
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(queryClient.getQueryState(['attempts'])?.fetchStatus).toBe('idle');
+  });
+
+  it('Вне сети мутация с настоящими умолчаниями приложения отправляется и завершается ошибкой, а не встаёт на паузу', async () => {
+    onlineManager.setOnline(false);
+    const mutationFn = vi.fn().mockRejectedValue(networkError());
+    const queryClient = new QueryClient(queryClientConfig);
+    renderApp(<AttemptsMutationProbe mutationFn={mutationFn} />, { queryClient });
+
+    // Мутация дошла до ошибки (на паузе она осталась бы в status «pending»).
+    await waitFor(() =>
+      expect(queryClient.getMutationCache().getAll()[0]?.state.status).toBe('error'),
+    );
+
+    expect(mutationFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('Вне сети проверка сессии (GET /api/me) с настоящими умолчаниями завершается ошибкой сетевого сбоя, а не остаётся на паузе', async () => {
+    onlineManager.setOnline(false);
+    tokenStorage.set('t1');
+    // Браузер вне сети отклоняет запрос сам — до предельного времени ожидания дело не доходит.
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.stubGlobal('fetch', fetchMock);
+    const queryClient = new QueryClient(queryClientConfig);
+    renderApp(<MeProbe retryDelay={0} />, { queryClient });
+
+    await waitFor(() =>
+      expect(queryClient.getQueryState(getGetMeQueryKey())?.status).toBe('error'),
+    );
+
+    const state = queryClient.getQueryState(getGetMeQueryKey());
+    expect(state?.fetchStatus).toBe('idle');
+    expect(state?.error).toMatchObject({ kind: 'network', status: null });
+    // Исходная попытка и один повтор — обе отправлены сразу.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('Истёкшее время ожидания: проверка сессии при «молчащем» API', () => {
   afterEach(() => {

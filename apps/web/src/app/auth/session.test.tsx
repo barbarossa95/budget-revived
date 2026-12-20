@@ -1,6 +1,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { memo } from 'react';
 
 import { getGetMeQueryKey } from '../../shared/api/generated';
 import { ApiError, REQUEST_TIMEOUT_MS } from '../../shared/api/mutator';
@@ -21,7 +22,9 @@ import {
   waitStatus,
   waitUser,
 } from '../../test/auth';
-import { createTestQueryClient } from '../../test/render';
+import { createTestQueryClient, renderApp } from '../../test/render';
+import { AppProviders } from '../AppProviders';
+import { useAuth } from './AuthProvider';
 
 const storedToken = () => window.localStorage.getItem('budgen.access_token');
 
@@ -128,6 +131,23 @@ describe('состояние входа: восстановление сесси
     await waitUser();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/me', '/api/me']);
+  });
+
+  it('Двойной вызов retry() в одном тике при unverified: один повторный /api/me, а не два', async () => {
+    tokenStorage.set('t1');
+    const fetchMock = stubFetch(emptyResponse(500), 'hang');
+    const { latest } = renderAuth();
+    await waitStatus('unverified');
+
+    // Два вызова до повторного рендера (двойной клик): оба видят замыкание одного рендера.
+    act(() => {
+      latest.auth?.retry();
+      latest.auth?.retry();
+    });
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/me', '/api/me']);
+    expect(statusOutput()).toHaveTextContent('authenticating');
   });
 });
 
@@ -239,5 +259,63 @@ describe('мост Telegram', () => {
     renderAuth();
 
     expect(initTelegramBridge).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('значение контекста входа', () => {
+  /** Потребитель, свёрнутый в memo: перерисовывается только при смене значения контекста. */
+  const Consumer = memo(function Consumer({ renders }: { renders: string[] }) {
+    const { status, cause } = useAuth();
+    renders.push(`${status}/${cause}`);
+    return null;
+  });
+
+  /** Обычный компонент рядом: перерисовывается при каждом рендере родителя. */
+  function Sibling({ renders }: { renders: string[] }) {
+    renders.push('render');
+    return null;
+  }
+
+  const statuses = (renders: string[]) => renders.map((entry) => entry.split('/')[0]!);
+
+  it('Одно и то же между сменами состояния: посторонний рендер провайдеров не перерисовывает потребителя', () => {
+    const renders: string[] = [];
+    const siblingRenders: string[] = [];
+    const view = renderApp(
+      <>
+        <Consumer renders={renders} />
+        <Sibling renders={siblingRenders} />
+      </>,
+    );
+    expect(renders).toEqual(['anonymous/startup']);
+
+    // Посторонний рендер: та же цепочка провайдеров и тот же клиент, состояние входа не менялось.
+    const providers = () => (
+      <AppProviders
+        queryClient={view.queryClient}
+        router={{ type: 'memory', initialEntries: ['/'] }}
+      >
+        <Consumer renders={renders} />
+        <Sibling renders={siblingRenders} />
+      </AppProviders>
+    );
+    view.rerender(providers());
+    view.rerender(providers());
+
+    // Дерево перерисовалось (видно по соседу), а значение контекста — тот же объект.
+    expect(siblingRenders).toHaveLength(3);
+    expect(renders).toEqual(['anonymous/startup']);
+  });
+
+  it('Меняется вместе с состоянием входа: потребитель видит только смены статуса', async () => {
+    tokenStorage.set('t1');
+    stubFetch(jsonResponse(IVAN, 200));
+    const renders: string[] = [];
+
+    renderApp(<Consumer renders={renders} />);
+
+    await waitFor(() => expect(statuses(renders).at(-1)).toBe('authenticated'));
+    // Промежуточные рендеры провайдера (запрос отправлен) значение не изменили.
+    expect(statuses(renders)).toEqual(['authenticating', 'authenticated']);
   });
 });

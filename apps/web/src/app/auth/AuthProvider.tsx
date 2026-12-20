@@ -4,9 +4,11 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from 'react';
 
 import { getGetMeQueryKey, useGetMe, usePostAuthTelegram } from '../../shared/api/generated';
@@ -61,10 +63,6 @@ export const startSession = (queryClient: QueryClient, accessToken: string): voi
   tokenStorage.set(accessToken);
 };
 
-/** Ответ 401 на запрос текущего пользователя: токен отзывается точкой отправки. */
-const isSessionRejected = (error: ApiError | null): boolean =>
-  error instanceof ApiError && error.kind === 'http' && error.status === 401;
-
 /** Причина отсутствия токена: последний отказ входа важнее выхода, выход — важнее аннулирования сессии. */
 const noTokenCause = (
   loginFailed: boolean,
@@ -75,6 +73,25 @@ const noTokenCause = (
   if (signedOut) return 'signed-out';
   return hadToken ? 'session-ended' : 'startup';
 };
+
+/**
+ * Предохранитель от повторного вызова в одном тике (двойной клик, два вызова из одного
+ * обработчика). Проверка состояния запроса из замыкания рендера не спасает: до повторного
+ * рендера оба вызова видят «не в полёте».
+ *
+ * Ссылка выставляется в `true` вызовом сразу, а после каждого коммита повторяет состояние
+ * запроса (`inFlight`): так она закрывает лишь промежуток до повторного рендера и не может
+ * «залипнуть» — например, после `reset()` мутации входа, когда колбэки отдельного вызова
+ * `mutate` уже не приходят. В `inFlight` входит и запрос, который вот-вот будет отправлен
+ * из эффекта (автоматический вход), — иначе `login()` успел бы отправить второй.
+ */
+function useInFlightGuard(inFlight: boolean): RefObject<boolean> {
+  const guardRef = useRef(false);
+  useEffect(() => {
+    guardRef.current = inFlight;
+  });
+  return guardRef;
+}
 
 /** Поток входа по данным Telegram — состояние внешнего уровня провайдера. */
 interface LoginFlow {
@@ -111,30 +128,38 @@ function SessionProvider({ flow, children }: { flow: LoginFlow; children: ReactN
     // Пользователь ещё не получен, а запрос в полёте — первая проверка или её повтор:
     // экран «Выполняется вход…», действие «Повторить» недоступно (без второго запроса).
     status = 'authenticating';
-  } else if (isSessionRejected(me.error)) {
-    // Токен удаляется точкой отправки: остаёмся во «входе», пока хранилище не обновится.
-    status = 'authenticating';
   } else if (me.error !== null) {
+    // Ответ 401 сюда не попадает: точка отправки удаляет токен до выброса ошибки, а провайдер
+    // пересоздаётся по ключу-токену — раньше, чем этот экземпляр отрендерился бы с ошибкой
+    // (в тестах при 401 статус `unverified` не возникает). Отдельной ветки «401 → остаёмся во
+    // входе» не нужно; запасным поведением оставлена обычная ошибка — с «Повторить», а не
+    // сплэш без действия.
     status = 'unverified';
   } else {
     status = 'authenticating';
   }
 
+  // Повтор проверки сессии: второй вызов в том же тике не отправляет второй `/api/me`.
+  const retryInFlightRef = useInFlightGuard(me.fetchStatus === 'fetching');
   const retry = useCallback(() => {
-    if (status === 'unverified') void refetch();
-    else login();
-  }, [status, refetch, login]);
+    if (retryInFlightRef.current) return;
+    if (status !== 'unverified') {
+      login();
+      return;
+    }
+    retryInFlightRef.current = true;
+    void refetch();
+  }, [status, refetch, login, retryInFlightRef]);
 
-  const value: AuthContextValue = {
-    status,
-    user: status === 'authenticated' && me.data !== undefined ? me.data.data : null,
-    error: me.error ?? flow.loginError,
-    cause: flow.cause,
-    initData: flow.initData,
-    login,
-    retry,
-    logout: flow.logout,
-  };
+  // Значение контекста — одно и то же между сменами состояния входа: потребители не
+  // перерисовываются из-за посторонних рендеров провайдера.
+  const user = status === 'authenticated' && me.data !== undefined ? me.data.data : null;
+  const error = me.error ?? flow.loginError;
+  const { cause, initData, logout } = flow;
+  const value = useMemo<AuthContextValue>(
+    () => ({ status, user, error, cause, initData, login, retry, logout }),
+    [status, user, error, cause, initData, login, retry, logout],
+  );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
@@ -190,12 +215,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     mutateLogin({ data: { init_data: initData } });
   }, [autoLogin, initData, mutateLogin]);
 
+  // Предохранитель входа: два вызова `login()` в одном тике не отправляют два запроса
+  // (блокировка по состоянию мутации вступает в силу только после повторного рендера).
+  // Вход считается в полёте и когда автоматический вход вот-вот будет отправлен из эффекта.
+  const loginInFlightRef = useInFlightGuard(autoLogin || loginPending);
+
   const login = useCallback(() => {
-    if (loginPending) return;
+    if (loginInFlightRef.current) return;
     // Данные читаются из моста заново: «Повторить» берёт текущие данные среды Telegram.
     const data = getTelegramInitData();
-    if (data !== null) mutateLogin({ data: { init_data: data } });
-  }, [loginPending, mutateLogin]);
+    if (data === null) return;
+    loginInFlightRef.current = true;
+    mutateLogin({ data: { init_data: data } });
+  }, [mutateLogin, loginInFlightRef]);
 
   const logout = useCallback(() => {
     // Кэш запросов очищается при исчезновении токена (эффект ниже).

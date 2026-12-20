@@ -112,11 +112,15 @@ export const customInstance = async <T>(url: string, options: RequestInit = {}):
     response = await fetch(url, { ...options, headers, signal: controller.signal });
     body = await parseBody(response);
   } catch (cause) {
+    if (timedOut) {
+      // Истёкло предельное время — это тайм-аут, даже если движок отклонил запрос именем
+      // `AbortError`, не учтя причину прерывания: отмена была бы не вызывающего кода, а наша.
+      throw new ApiError('network', null, undefined, { cause, timedOut: true });
+    }
     // Отмена запроса вызывающим кодом — не ошибка для пользователя: пробрасываем как есть.
     if (isAbortError(cause)) throw cause;
-    // Ответ не получен целиком (нет соединения, блокировка CORS, обрыв при чтении тела)
-    // или истёкло предельное время ожидания.
-    throw new ApiError('network', null, undefined, { cause, timedOut });
+    // Ответ не получен целиком: нет соединения, блокировка CORS, обрыв при чтении тела.
+    throw new ApiError('network', null, undefined, { cause });
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', onCallerAbort);

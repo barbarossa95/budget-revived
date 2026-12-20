@@ -213,6 +213,22 @@ describe('отказ входа в Telegram', () => {
     );
     expect(storedToken()).toBe('t1');
   });
+
+  it('Двойной вызов login() в одном тике после отказа: один повторный запрос, а не два', async () => {
+    inTelegram();
+    const fetchMock = stubFetch(unauthorized(), 'hang');
+    const { latest } = renderAuth();
+    await waitStatus('anonymous');
+
+    // Два вызова до повторного рендера (двойной клик): оба видят замыкание одного рендера.
+    act(() => {
+      latest.auth?.login();
+      latest.auth?.login();
+    });
+
+    await waitFor(() => expect(requestsTo(fetchMock, LOGIN)).toHaveLength(2));
+    expect(statusOutput()).toHaveTextContent('authenticating');
+  });
 });
 
 describe('автоматический вход — не более одного за запуск', () => {
@@ -290,6 +306,41 @@ describe('выход в Telegram', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Войти' }));
 
     await waitFor(() => expect(requestsTo(fetchMock, LOGIN)).toHaveLength(1));
+    expect(statusOutput()).toHaveTextContent('authenticating');
+  });
+
+  it('После выхода двойной вызов login() в одном тике: один запрос входа, а не два', async () => {
+    inTelegram();
+    tokenStorage.set('t-old');
+    const fetchMock = stubFetch(jsonResponse(IVAN, 200), 'hang');
+    const { latest } = renderAuth();
+    await waitUser();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Выйти' }));
+    await waitStatus('anonymous');
+
+    act(() => {
+      latest.auth?.login();
+      latest.auth?.login();
+    });
+
+    await waitFor(() => expect(requestsTo(fetchMock, LOGIN)).toHaveLength(1));
+    expect(statusOutput()).toHaveTextContent('authenticating');
+  });
+
+  it('Выход во время запроса входа не блокирует следующий вход: после logout() запрос «Войти» отправляется', async () => {
+    inTelegram();
+    const fetchMock = stubFetch('hang', 'hang');
+    const { latest } = renderAuth();
+    await waitFor(() => expect(requestsTo(fetchMock, LOGIN)).toHaveLength(1));
+
+    // `reset()` мутации входа отменяет только её состояние — запрос в сети продолжается.
+    act(() => latest.auth?.logout());
+    await waitStatus('anonymous');
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Войти' }));
+
+    // Предохранитель входа не «залип» на первом, прерванном вычислением состояния запросе.
+    await waitFor(() => expect(requestsTo(fetchMock, LOGIN)).toHaveLength(2));
     expect(statusOutput()).toHaveTextContent('authenticating');
   });
 });

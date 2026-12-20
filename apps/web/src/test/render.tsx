@@ -21,10 +21,16 @@ interface RenderAppOptions {
   signedIn?: boolean | UserResponse;
 }
 
-/** Тестовый `QueryClient`: умолчания приложения, но без повторов — тесты состояний ошибки проверяют ровно один запрос. */
+/**
+ * Тестовый `QueryClient`: умолчания приложения (в том числе `networkMode` запросов и мутаций),
+ * но без повторов — тесты состояний ошибки проверяют ровно один запрос.
+ */
 export const createTestQueryClient = (): QueryClient =>
   new QueryClient({
-    defaultOptions: { queries: { ...queryClientConfig.defaultOptions?.queries, retry: false } },
+    defaultOptions: {
+      queries: { ...queryClientConfig.defaultOptions?.queries, retry: false },
+      mutations: { ...queryClientConfig.defaultOptions?.mutations },
+    },
   });
 
 /** Пользователь сессии, которую создаёт `renderApp({ signedIn: true })`. */

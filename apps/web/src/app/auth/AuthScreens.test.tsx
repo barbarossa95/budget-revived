@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { REQUEST_FAILED_MESSAGE, SERVER_UNREACHABLE_MESSAGE } from '../../shared/api/errors';
@@ -123,6 +123,49 @@ describe('экраны входа с заголовком', () => {
       expect(onAction).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe('доступность: экран отказа объявляется, экран после выхода получает фокус', () => {
+  const noop = () => {};
+
+  it('«Не удалось войти»: результат — живая область alert с заголовком, причиной и кнопкой «Повторить»', () => {
+    const { container } = renderApp(<LoginFailure message="Причина отказа" onRetry={noop} />);
+
+    // Ровно одна область alert на экране (иначе скринридер объявляет причину дважды).
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Не удалось войти');
+    expect(alert).toHaveTextContent('Причина отказа');
+    expect(within(alert).getByRole('button', { name: 'Повторить' })).toBeInTheDocument();
+    expect(englishAssistiveText(container)).toEqual([]);
+  });
+
+  it('«Вход» после выхода: при появлении экрана фокус на скрытом заголовке (tabIndex="-1"), затем Tab ведёт на «Войти»', async () => {
+    const { container } = renderApp(<SignedOut onLogin={noop} />);
+    const user = userEvent.setup();
+
+    // Экран появляется после нажатия «Выйти»: кнопка, на которой был фокус, исчезла.
+    expect(screenHeading()).toHaveFocus();
+    expect(screenHeading()).toHaveAttribute('tabindex', '-1');
+    // Заголовок не входит в порядок Tab: следующий остановкой — действие экрана.
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Войти' })).toHaveFocus();
+    expect(englishAssistiveText(container)).toEqual([]);
+  });
+
+  it('На остальных экранах заголовок не получает tabindex и не перехватывает фокус', () => {
+    const view = renderApp(<LoginFailure message="Причина отказа" onRetry={noop} />);
+    expect(screenHeading()).not.toHaveAttribute('tabindex');
+    expect(screenHeading()).not.toHaveFocus();
+
+    view.rerender(<TelegramRequired />);
+    expect(screenHeading()).not.toHaveAttribute('tabindex');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    view.rerender(<AuthSplash />);
+    expect(screenHeading()).not.toHaveAttribute('tabindex');
+    expect(screenHeading()).not.toHaveFocus();
+  });
 });
 
 describe('тексты экранов входа', () => {

@@ -87,6 +87,10 @@ describe('помощник renderApp: настоящая цепочка пров
       ...queryClientConfig.defaultOptions?.queries,
       retry: false,
     });
+    // Умолчания мутаций (например, режим сети) тестовый клиент берёт у приложения без изменений.
+    expect(queryClient.getDefaultOptions().mutations).toEqual(
+      queryClientConfig.defaultOptions?.mutations,
+    );
   });
 
   it('Свой QueryClient передаётся в приложение без изменений', () => {

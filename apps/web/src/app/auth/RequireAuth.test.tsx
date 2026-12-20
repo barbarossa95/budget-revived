@@ -1,8 +1,10 @@
+import { QueryClient, onlineManager } from '@tanstack/react-query';
 import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation } from 'react-router';
 
 import { App } from '../App';
+import { queryClientConfig } from '../queryClient';
 import { getGetMeQueryKey } from '../../shared/api/generated';
 import type { HealthResponse, TokenResponse } from '../../shared/api/generated/model';
 import { SERVER_UNREACHABLE_MESSAGE } from '../../shared/api/errors';
@@ -64,13 +66,22 @@ const address = () => screen.getByRole('status', { name: 'Текущий адр�
 
 const inTelegram = () => vi.mocked(getTelegramInitData).mockReturnValue(TEST_INIT_DATA);
 
-const renderProtected = (initialEntries: string[], signedIn?: true) =>
+interface RenderProtectedOptions {
+  signedIn?: true;
+  /**
+   * По умолчанию — тестовый клиент без повторов. Настоящий клиент с умолчаниями приложения
+   * (`new QueryClient(queryClientConfig)`) передают проверки самой конфигурации.
+   */
+  queryClient?: QueryClient;
+}
+
+const renderProtected = (initialEntries: string[], options: RenderProtectedOptions = {}) =>
   renderApp(
     <>
       <App />
       <LocationProbe />
     </>,
-    signedIn ? { initialEntries, signedIn } : { initialEntries },
+    { initialEntries, ...options },
   );
 
 /** Экран входа: ровно один заголовок уровня 1 с данным текстом; вспомогательный текст — русский. */
@@ -101,11 +112,17 @@ const expectNoLoginScreens = () => {
   expect(screen.queryByRole('heading', { level: 1, name: 'Вход' })).not.toBeInTheDocument();
 };
 
+/** Ширина окна тестового окружения: тест узкого экрана меняет её — после теста возвращается. */
+const INITIAL_INNER_WIDTH = window.innerWidth;
+
 afterEach(() => {
   // В файле есть и Telegram-, и браузерные случаи: заглушке возвращается умолчание.
   vi.mocked(getTelegramInitData).mockReturnValue(null);
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  window.innerWidth = INITIAL_INNER_WIDTH;
+  // Тесты «нет сети» снимают признак онлайна — возвращаем, чтобы он не перетёк в другие тесты.
+  onlineManager.setOnline(true);
 });
 
 describe('Экран без Telegram: без сессии, вне Telegram и без флага разработки', () => {
@@ -216,7 +233,7 @@ describe('Экран входа не показывается вошедшим',
       inTelegram();
       const fetchMock = stubFetch(jsonResponse(HEALTH, 200));
 
-      renderProtected([path], true);
+      renderProtected([path], { signedIn: true });
 
       // Синхронно: сессия создана без сети, экраны приложения открыты сразу.
       expectNoLoginScreens();
@@ -244,12 +261,28 @@ describe('Отказ входа в Telegram', () => {
     const retry = screen.getByRole('button', { name: 'Повторить' });
     expectLoginScreen(LOGIN_FAILED);
     expectNoAppScreens();
+    // Появление отказа объявляется скринридером: результат — живая область alert.
+    expect(screen.getByRole('alert')).toHaveTextContent(LOGIN_FAILED);
     // Код состояния и `detail` ответа на экране нет.
     expect(document.body.textContent).not.toMatch(/401|Недействительные данные входа Telegram/);
 
     await userEvent.setup().click(retry);
 
     await waitFor(() => expect(requestsTo(fetchMock, LOGIN)).toHaveLength(2));
+    expect(screen.getByText(SIGNING_IN)).toBeInTheDocument();
+  });
+
+  it('Двойной клик по «Повторить»: один повторный запрос входа, а не два', async () => {
+    inTelegram();
+    const fetchMock = stubFetch(unauthorized(), 'hang');
+    renderProtected(['/']);
+    await waitFor(() => expect(screen.getAllByText(LOGIN_FAILED)).toHaveLength(2));
+
+    // Реальные клики — отдельные события: между ними React уже перерисовывает экран. Здесь
+    // закреплено пользовательское поведение; два вызова в одном тике проверяет telegramLogin.test.tsx.
+    await userEvent.setup().dblClick(screen.getByRole('button', { name: 'Повторить' }));
+
+    expect(requestsTo(fetchMock, LOGIN)).toHaveLength(2);
     expect(screen.getByText(SIGNING_IN)).toBeInTheDocument();
   });
 
@@ -336,7 +369,7 @@ describe('Сбой проверки сессии', () => {
     'Сессия подтверждена, фоновая перепроверка /api/me завершается %s: экраны приложения остаются',
     async (_name, outcome) => {
       const fetchMock = stubFetch(outcome());
-      const { queryClient } = renderProtected(['/accounts'], true);
+      const { queryClient } = renderProtected(['/accounts'], { signedIn: true });
       expect(screen.getByRole('heading', { level: 1, name: 'Счета' })).toBeInTheDocument();
 
       await act(async () => {
@@ -378,6 +411,8 @@ describe('Выход в Telegram', () => {
     expect(screen.getByRole('button', { name: 'Войти' })).toBeInTheDocument();
     expect(screen.getByText(SIGNED_OUT)).toBeInTheDocument();
     expectLoginScreen('Вход');
+    // Экран появился после нажатия «Выйти» (кнопка исчезла вместе с оболочкой): фокус — на заголовке экрана.
+    expect(screen.getByRole('heading', { level: 1, name: 'Вход' })).toHaveFocus();
     expectNoAppScreens();
     // Нового запроса входа нет — только по кнопке.
     expect(requestsTo(fetchMock, LOGIN)).toHaveLength(0);
@@ -386,5 +421,48 @@ describe('Выход в Telegram', () => {
 
     await waitFor(() => expect(requestsTo(fetchMock, LOGIN)).toHaveLength(1));
     expect(requestsTo(fetchMock, LOGIN)[0]?.[1]?.method).toBe('POST');
+  });
+});
+
+describe('Нет сети: браузер сообщает navigator.onLine === false', () => {
+  // Настоящий клиент приложения с его умолчаниями: проверяется конфигурация приложения, а не тестового клиента.
+  const appClient = () => new QueryClient(queryClientConfig);
+
+  it('В Telegram вход завершается экраном «Не удалось войти» с общим сообщением и «Повторить», а не остаётся в «Выполняется вход…»', async () => {
+    onlineManager.setOnline(false);
+    inTelegram();
+    const fetchMock = stubFetch();
+
+    renderProtected(['/'], { queryClient: appClient() });
+
+    await waitFor(() => expect(screen.getAllByText(LOGIN_FAILED)).toHaveLength(2));
+    expect(screen.getByText(SERVER_UNREACHABLE_MESSAGE)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Повторить' })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(LOGIN_FAILED);
+    expect(screen.queryByText(SIGNING_IN)).not.toBeInTheDocument();
+    expectNoAppScreens();
+    // Запрос действительно отправлен и отклонён браузером: без networkMode «always» он ждал бы
+    // сети молча — без ошибки, без «Повторить» и без отсчёта предельного времени.
+    expect(requestsTo(fetchMock, LOGIN)).toHaveLength(1);
+    expect(document.body.textContent).not.toMatch(/Failed to fetch/);
+  });
+
+  it('Сохранённый токен: проверка сессии завершается тем же экраном с «Повторить», токен сохранён', async () => {
+    onlineManager.setOnline(false);
+    tokenStorage.set('t1');
+    const fetchMock = stubFetch();
+
+    renderProtected(['/'], { queryClient: appClient() });
+
+    // Умолчания приложения: исходная попытка и один повтор после секундной паузы.
+    await waitFor(() => expect(screen.getAllByText(LOGIN_FAILED)).toHaveLength(2), {
+      timeout: 3000,
+    });
+    expect(screen.getByText(SERVER_UNREACHABLE_MESSAGE)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Повторить' })).toBeInTheDocument();
+    expect(screen.queryByText(SIGNING_IN)).not.toBeInTheDocument();
+    expect(requestsTo(fetchMock, ME)).toHaveLength(2);
+    expect(requestsTo(fetchMock, LOGIN)).toHaveLength(0);
+    expect(tokenStorage.get()).toBe('t1');
   });
 });

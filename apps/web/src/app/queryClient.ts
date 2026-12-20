@@ -18,7 +18,19 @@ export const shouldRetryRequest = (failureCount: number, error: unknown): boolea
     (error.timedOut || (error.kind === 'http' && (error.status ?? 0) < 500))
   );
 
-/** Умолчания `QueryClient` приложения; тестовый клиент берёт их же, но без повторов. */
+/**
+ * Умолчания `QueryClient` приложения; тестовый клиент берёт их же, но без повторов.
+ *
+ * `networkMode: 'always'` — запросы и мутации отправляются независимо от `navigator.onLine`.
+ * Умолчание TanStack Query (`online`) при `navigator.onLine === false` не отправляет ничего:
+ * запрос встаёт на паузу до «возвращения сети», мутация входа — тоже, и приложение остаётся
+ * на «Выполняется вход…» без ошибки и без «Повторить» (предельное время не начинает отсчёт —
+ * `fetch` не вызван). С `always` браузер сам отклоняет запрос (`Failed to fetch`), точка
+ * отправки превращает это в `ApiError('network')` — общее русское сообщение и «Повторить».
+ */
 export const queryClientConfig: QueryClientConfig = {
-  defaultOptions: { queries: { retry: shouldRetryRequest } },
+  defaultOptions: {
+    queries: { retry: shouldRetryRequest, networkMode: 'always' },
+    mutations: { networkMode: 'always' },
+  },
 };

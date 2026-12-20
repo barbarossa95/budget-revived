@@ -544,6 +544,34 @@ describe('предельное время ожидания ответа', () => 
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('Движок не учёл причину прерывания (отклоняет именем AbortError): истёкшее время — всё равно тайм-аут, а не отмена', async () => {
+    // Так ведут себя движки, игнорирующие `abort(reason)`: причина прерывания теряется,
+    // и без проверки `timedOut` тайм-аут был бы принят за отмену вызывающим кодом.
+    const fetchMock = stubFetch().mockImplementation(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('The operation was aborted', 'AbortError')),
+            { once: true },
+          );
+        }),
+    );
+
+    const pending = rejection(customInstance('/api/health'));
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const error = await vi.advanceTimersByTimeAsync(1).then(() => pending);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ kind: 'network', status: null, timedOut: true });
+    // Техническая причина остаётся только в cause; на экран уходит общее сообщение.
+    expect((error as ApiError).cause).toMatchObject({ name: 'AbortError' });
+    expect(requestSignal(fetchMock)?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('Сигнал вызывающего кода прерван заранее: запрос сразу отменяется, без ошибки для пользователя', async () => {
     const fetchMock = hangingFetch();
     const controller = new AbortController();
