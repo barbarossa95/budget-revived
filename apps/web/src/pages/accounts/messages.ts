@@ -1,5 +1,4 @@
-import { getErrorMessage, isApiError } from '../../shared/api/errors';
-import { ApiError } from '../../shared/api/mutator';
+import { getErrorMessage, isApiError, isServerFailure } from '../../shared/api/errors';
 
 /*
  * Тексты раздела «Счета». Буквальные строки заданы спецификацией: приложение на русском,
@@ -28,7 +27,10 @@ export const MEMBER_ROLE_LABEL = 'Общий счёт';
 export const renameActionLabel = (name: string): string => `Переименовать счёт «${name}»`;
 export const deleteActionLabel = (name: string): string => `Удалить счёт «${name}»`;
 
-/** Текст подтверждения удаления: узел React (не HTML) — кавычки и угловые скобки в имени безопасны. */
+/**
+ * Текст подтверждения удаления — обычная строка (не HTML): React вставляет её текстовым узлом,
+ * поэтому кавычки и угловые скобки в имени счёта безопасны.
+ */
 export const deleteConfirmation = (name: string): string =>
   `Удалить счёт «${name}»? Это действие необратимо.`;
 
@@ -63,11 +65,6 @@ export interface DialogFailure {
   final: boolean;
 }
 
-/** Нет связи (в том числе истёкшее время ожидания) или ответ 5xx — повтор может помочь. */
-const isRetryableFailure = (error: unknown): boolean =>
-  error instanceof ApiError &&
-  (error.kind === 'network' || (error.status !== null && error.status >= 500));
-
 /** Метка роли счёта; для значения вне контракта метки нет. */
 export const roleLabel = (role: string): string | null => {
   switch (role) {
@@ -94,5 +91,6 @@ export const getAccountFailure = (error: unknown): DialogFailure | null => {
   if (isApiError(error, 422)) return { text: NAME_REJECTED_MESSAGE, retry: false, final: false };
   if (isApiError(error, 404))
     return { text: ACCOUNT_UNAVAILABLE_MESSAGE, retry: false, final: true };
-  return { text: getErrorMessage(error), retry: isRetryableFailure(error), final: false };
+  // «Повторить» — только когда общего сообщения «нет связи» (признак из `shared/api/errors`).
+  return { text: getErrorMessage(error), retry: isServerFailure(error), final: false };
 };

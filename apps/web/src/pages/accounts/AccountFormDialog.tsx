@@ -1,7 +1,7 @@
-import { CloseCircleFilled } from '@ant-design/icons';
 import { Alert, Button, Form, Input, Modal } from 'antd';
 import { useRef, useState } from 'react';
 
+import { ALERT_CLASS_NAMES, ERROR_ALERT_ICON, PENDING_LOADING } from '../../app/feedback';
 import type { AccountResponse } from '../../shared/api/generated/model';
 import { ACCOUNT_NAME_RULES, trimAccountName } from './accountName';
 import {
@@ -17,14 +17,6 @@ import {
 } from './messages';
 import { useCreateAccount, useRenameAccount } from './useAccounts';
 
-/*
- * Значок antd подписан по-английски для скринридеров — скрыт; состояние названо текстом.
- * Классы уведомления — как на главной странице: перенос строк и действие во всю ширину
- * на узком экране.
- */
-const ERROR_ALERT_ICON = <CloseCircleFilled aria-hidden />;
-const ALERT_CLASS_NAMES = { root: 'app-alert', actions: 'app-alert__actions' } as const;
-
 interface AccountFormValues {
   name: string;
 }
@@ -37,6 +29,11 @@ interface AccountFormDialogProps {
   onCancel: () => void;
   /** Счёт создан или переименован: окно закрывается (фокус возвращает раздел). */
   onSubmitted: () => void;
+  /**
+   * Окно закрыто после окончательного отказа (404 — счёт больше недоступен): строка счёта
+   * исчезнет с ответом обновления списка, фокус — на «Создать счёт».
+   */
+  onUnavailable: () => void;
 }
 
 /**
@@ -46,16 +43,18 @@ interface AccountFormDialogProps {
  * открытии (`destroyOnHidden`) — без прежних значений и ошибок.
  *
  * Пока запрос идёт, окно нельзя закрыть маской и Escape — результат изменения не должен
- * потеряться из виду, «Отмена» на это время блокируется. Крестика нет (`closable={false}`):
- * его значок подписан по-английски для скринридеров, а закрывают «Отмена», Escape и маска.
- * Возврат фокуса после закрытия — задача раздела (эффектом после коммита закрытия), поэтому
- * штатный возврат antd в конце анимации выключен; ловушка фокуса внутри окна остаётся.
+ * потеряться из виду, «Отмена» на это время блокируется, а ход запроса показывает индикатор
+ * на кнопке отправки. Крестика нет (`closable={false}`): его значок подписан по-английски
+ * для скринридеров, а закрывают «Отмена», Escape и маска. Возврат фокуса после закрытия —
+ * задача раздела (эффектом после коммита закрытия), поэтому штатный возврат antd в конце
+ * анимации выключен; ловушка фокуса внутри окна остаётся.
  */
 export function AccountFormDialog({
   open,
   account,
   onCancel,
   onSubmitted,
+  onUnavailable,
 }: AccountFormDialogProps) {
   // Сообщение об отказе — состояние окна: сбрасывается в начале каждой отправки (пока запрос
   // в полёте, уведомления и «Повторить» на экране нет) и при закрытии — новое открытие
@@ -76,6 +75,9 @@ export function AccountFormDialog({
   const mutation = creating ? create : rename;
   const pending = mutation.isPending;
 
+  // Счёт больше недоступен (404): изменять нечего — отправка заблокирована до закрытия окна.
+  const submitBlocked = pending || failure?.final === true;
+
   // Предохранитель от повторной отправки: работает сразу после первого вызова, не дожидаясь
   // повторного рендера с заблокированной кнопкой (двойной клик). Через него идут и отправляющая
   // кнопка, и «Повторить» — обе отправляют форму.
@@ -94,14 +96,15 @@ export function AccountFormDialog({
     else rename.mutate({ accountId: account.id, data }, settled);
   };
 
+  // После окончательного отказа (404) окно закрывается тем же путём, что после удаления счёта:
+  // строка исчезнет с ответом обновления списка — быть может, уже после возврата фокуса на её
+  // действие, — поэтому фокус сразу возвращается на «Создать счёт».
   const cancel = (): void => {
     if (pending) return;
     setFailure(null);
-    onCancel();
+    if (failure?.final === true) onUnavailable();
+    else onCancel();
   };
-
-  // Счёт больше недоступен (404): изменять нечего — отправка заблокирована до закрытия окна.
-  const submitBlocked = pending || failure?.final === true;
 
   return (
     <Modal
@@ -152,6 +155,7 @@ export function AccountFormDialog({
             type="primary"
             htmlType="submit"
             disabled={submitBlocked}
+            loading={pending ? PENDING_LOADING : false}
           >
             {creating ? CREATE_BUTTON : SAVE_BUTTON}
           </Button>

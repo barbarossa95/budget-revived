@@ -1,7 +1,7 @@
-import { CloseCircleFilled } from '@ant-design/icons';
 import { Alert, Button, Modal } from 'antd';
 import { useRef, useState } from 'react';
 
+import { ALERT_CLASS_NAMES, ERROR_ALERT_ICON, PENDING_LOADING } from '../../app/feedback';
 import type { AccountResponse } from '../../shared/api/generated/model';
 import {
   CANCEL_BUTTON,
@@ -14,14 +14,6 @@ import {
 } from './messages';
 import { useDeleteAccount } from './useAccounts';
 
-/*
- * Значок antd подписан по-английски для скринридеров — скрыт; состояние названо текстом.
- * Классы уведомления — как на главной странице: перенос строк и действие во всю ширину
- * на узком экране.
- */
-const ERROR_ALERT_ICON = <CloseCircleFilled aria-hidden />;
-const ALERT_CLASS_NAMES = { root: 'app-alert', actions: 'app-alert__actions' } as const;
-
 interface DeleteAccountDialogProps {
   open: boolean;
   /** Удаляемый счёт; пока окно закрывается анимацией, остаётся прежним (`null` — до первого открытия). */
@@ -30,6 +22,11 @@ interface DeleteAccountDialogProps {
   onCancel: () => void;
   /** Счёт удалён: окно закрывается, фокус — на «Создать счёт» (возвращает раздел). */
   onDeleted: () => void;
+  /**
+   * Окно закрыто после окончательного отказа (404 — счёт больше недоступен): строка счёта
+   * исчезнет с ответом обновления списка, фокус — на «Создать счёт».
+   */
+  onUnavailable: () => void;
 }
 
 /**
@@ -38,16 +35,17 @@ interface DeleteAccountDialogProps {
  * свойству `open`; запрос на удаление отправляется только кнопкой «Удалить».
  *
  * Пока запрос идёт, обе кнопки недоступны, окно нельзя закрыть маской и Escape — повторного
- * запроса нет, а результат удаления не должен потеряться из виду. Крестика нет
- * (`closable={false}`): закрывают «Отмена», Escape и маска. Возврат фокуса — задача раздела
- * (эффектом после коммита закрытия), поэтому штатный возврат antd выключен; ловушка фокуса
- * внутри окна остаётся.
+ * запроса нет, а результат удаления не должен потеряться из виду; ход запроса показывает
+ * индикатор на кнопке «Удалить». Крестика нет (`closable={false}`): закрывают «Отмена», Escape
+ * и маска. Возврат фокуса — задача раздела (эффектом после коммита закрытия), поэтому штатный
+ * возврат antd выключен; ловушка фокуса внутри окна остаётся.
  */
 export function DeleteAccountDialog({
   open,
   account,
   onCancel,
   onDeleted,
+  onUnavailable,
 }: DeleteAccountDialogProps) {
   // Сообщение об отказе — состояние окна: сбрасывается в начале каждой отправки (пока запрос
   // в полёте, уведомления и «Повторить» на экране нет) и при закрытии.
@@ -70,10 +68,14 @@ export function DeleteAccountDialog({
   // и «Повторить».
   const submitting = useRef(false);
 
+  // После окончательного отказа (404) окно закрывается тем же путём, что после удаления:
+  // строка исчезнет с ответом обновления списка — быть может, уже после возврата фокуса на её
+  // действие, — поэтому фокус сразу возвращается на «Создать счёт».
   const cancel = (): void => {
     if (pending) return;
     setFailure(null);
-    onCancel();
+    if (failure?.final === true) onUnavailable();
+    else onCancel();
   };
 
   const confirm = (): void => {
@@ -129,6 +131,7 @@ export function DeleteAccountDialog({
           type="primary"
           danger
           disabled={blocked}
+          loading={pending ? PENDING_LOADING : false}
           onClick={confirm}
         >
           {DELETE_BUTTON}

@@ -53,7 +53,9 @@ export function AccountsPage() {
 
   // После коммита закрытия ловушка фокуса уже не активна: фокус — на открывший элемент,
   // а если его просят заменить или он уже удалён из документа (строка счёта исчезла),
-  // на кнопку «Создать счёт». Цель вычисляется в момент возврата, а не нажатия.
+  // на кнопку «Создать счёт». Цель вычисляется в момент возврата, а не нажатия. Замену
+  // просят после удаления и после окончательного отказа (404): строка счёта исчезнет
+  // с ответом обновления списка — быть может, уже после возврата фокуса на её действие.
   useEffect(() => {
     if (dialog !== null) return;
     const target = focusTarget.current;
@@ -103,12 +105,14 @@ export function AccountsPage() {
         account={formAccount}
         onCancel={() => closeDialog()}
         onSubmitted={() => closeDialog()}
+        onUnavailable={() => closeDialog(true)}
       />
       <DeleteAccountDialog
         open={dialog?.kind === 'delete'}
         account={deleteAccount}
         onCancel={() => closeDialog()}
         onDeleted={() => closeDialog(true)}
+        onUnavailable={() => closeDialog(true)}
       />
     </section>
   );

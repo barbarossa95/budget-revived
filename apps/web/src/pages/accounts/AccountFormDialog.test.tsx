@@ -320,6 +320,26 @@ describe('Создание счёта из формы', () => {
     expect(dialog()).toBeInTheDocument();
   });
 
+  it('Повторный клик во время запроса: пока запрос в полёте, кнопка «Создать» показывает занятость индикатором без английской подписи для скринридеров', async () => {
+    const fetchMock = stubFetch(accountsResponse([CARD]), 'hang');
+    renderAccounts();
+    await screen.findByText('Карта');
+    const user = userEvent.setup();
+    await user.click(createButton());
+    expect(submitButton()).not.toHaveClass('ant-btn-loading');
+
+    await submitName(user, 'Наличные');
+
+    await waitFor(() => expect(requestsTo(fetchMock, LIST)).toHaveLength(2));
+    // «Отмена», маска и Escape заблокированы — ход запроса виден на самой кнопке отправки.
+    await waitFor(() => expect(submitButton()).toHaveClass('ant-btn-loading'));
+    expect(submitButton().querySelector('.anticon-loading')).not.toBeNull();
+    expect(submitButton()).toBeDisabled();
+    expect(cancelButton()).toBeDisabled();
+    // Значок индикатора скрыт от вспомогательных технологий: английских подписей на экране нет.
+    expect(englishAssistiveText(document.body)).toEqual([]);
+  });
+
   it('Первый счёт: пустое состояние исчезло, показана строка нового счёта', async () => {
     stubFetch(accountsResponse([]), jsonResponse(CASH, 201), accountsResponse([CASH]));
     renderAccounts();
@@ -650,11 +670,18 @@ describe('Сервер отклонил название счёта', () => {
 });
 
 describe('Счёт стал недоступен', () => {
-  it('Счёт удалён или доступ отозван (переименование): 404 — «Этот счёт больше недоступен.», «Сохранить» недоступна, «Отмена» доступна; новый GET, строки счёта нет; закрытие возвращает фокус на «Создать счёт»', async () => {
+  it('Счёт удалён или доступ отозван (переименование): 404 — «Этот счёт больше недоступен.», «Сохранить» недоступна, «Отмена» доступна; новый GET, строки счёта нет; закрытие возвращает фокус на «Создать счёт» — в том числе до ответа обновления списка', async () => {
     const fetchMock = stubFetch(
       accountsResponse(OWNER_ACCOUNTS),
       jsonResponse({ detail: 'Not Found' }, 404),
-      accountsResponse([CARD]),
+    );
+    // Обновление списка после 404 висит, пока его ответ не отпущен вручную.
+    let releaseRefetch: (response: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseRefetch = resolve;
+        }),
     );
     renderAccounts();
     await screen.findByText('Карта');
@@ -674,19 +701,30 @@ describe('Счёт стал недоступен', () => {
     expect(dialog()).toBeInTheDocument();
     expect(englishAssistiveText(document.body)).toEqual([]);
     expect(document.body.textContent).not.toMatch(/Not Found|404/);
-    // Список запрошен заново — после его ответа строки счёта нет.
+    // Список запрошен заново, но ответ ещё не получен — строка счёта пока на месте.
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(row('Наличные')).toBeInTheDocument();
+
+    // «Отмена» нажата до ответа обновления: фокус — сразу на «Создать счёт», а не на действие
+    // строки, которое исчезнет вместе с ней (фокус потерялся бы).
+    await user.click(cancelButton());
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(row('Наличные')).toBeInTheDocument();
+    await waitFor(() => expect(createButton()).toHaveFocus());
+
+    // Ответ обновления списка: строки счёта нет, фокус остаётся на «Создать счёт».
+    await act(async () => {
+      releaseRefetch(accountsResponse([CARD]));
+    });
     await waitFor(() => expect(screen.queryByText('Наличные')).not.toBeInTheDocument());
     expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(createButton()).toHaveFocus();
     expect(fetchMock.mock.calls.map(([url, init]) => `${init?.method} ${url}`)).toEqual([
       `GET ${LIST}`,
       `PATCH ${LIST}/${CASH.id}`,
       `GET ${LIST}`,
     ]);
-
-    await user.click(cancelButton());
-
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    await waitFor(() => expect(createButton()).toHaveFocus());
   });
 });
 

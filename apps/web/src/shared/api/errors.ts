@@ -14,19 +14,23 @@ export const isApiError = (error: unknown, status: number): boolean =>
   error instanceof ApiError && error.kind === 'http' && error.status === status;
 
 /**
+ * «Нет связи с сервером»: сетевой сбой (кода нет, в том числе истёкшее время ожидания) или
+ * ответ 5xx. Единый признак для общего сообщения (`getErrorMessage`) и для решений экранов
+ * о том, поможет ли повтор того же запроса.
+ */
+export const isServerFailure = (error: unknown): boolean =>
+  error instanceof ApiError &&
+  (error.kind === 'network' || (error.status !== null && error.status >= 500));
+
+/**
  * Общее сообщение об ошибке запроса для интерфейса.
  *
  * Сетевой сбой и ответ 5xx (в том числе пустой ответ сервера разработки, когда API
- * за прокси не запущен) — «нет связи с сервером»; прочее (4xx, неизвестное исключение) —
- * запасное сообщение. Сырые `message`, `detail` и стек наружу не передаются: технические
- * строки пользователю не показываются. Конкретные тексты для отдельных кодов (404, 422 формы
- * входа для разработки, 401 и 422 входа по данным Telegram) выбирают экраны через `isApiError`.
+ * за прокси не запущен) — «нет связи с сервером» (`isServerFailure`); прочее (4xx, неизвестное
+ * исключение) — запасное сообщение. Сырые `message`, `detail` и стек наружу не передаются:
+ * технические строки пользователю не показываются. Конкретные тексты для отдельных кодов
+ * (404, 422 формы входа для разработки, 401 и 422 входа по данным Telegram) выбирают экраны
+ * через `isApiError`.
  */
-export const getErrorMessage = (error: unknown): string => {
-  if (error instanceof ApiError) {
-    const isServerFailure =
-      error.kind === 'network' || (error.status !== null && error.status >= 500);
-    if (isServerFailure) return SERVER_UNREACHABLE_MESSAGE;
-  }
-  return REQUEST_FAILED_MESSAGE;
-};
+export const getErrorMessage = (error: unknown): string =>
+  isServerFailure(error) ? SERVER_UNREACHABLE_MESSAGE : REQUEST_FAILED_MESSAGE;

@@ -1,20 +1,12 @@
-import { CloseCircleFilled } from '@ant-design/icons';
 import { Alert, Button, Empty, Spin } from 'antd';
 import { useState, type ReactNode } from 'react';
 
+import { ALERT_CLASS_NAMES, ERROR_ALERT_ICON } from '../../app/feedback';
 import { UNEXPECTED_RESPONSE_MESSAGE, getErrorMessage } from '../../shared/api/errors';
 import type { AccountResponse } from '../../shared/api/generated/model';
 import { AccountRow } from './AccountRow';
 import { EMPTY_HINT, EMPTY_MESSAGE, LOADING_MESSAGE, RETRY_LABEL } from './messages';
 import type { useAccounts } from './useAccounts';
-
-/*
- * Значок antd подписан по-английски для скринридеров — скрыт; состояние названо текстом.
- * Классы уведомления — как на главной странице: перенос строк и действие во всю ширину
- * на узком экране.
- */
-const ERROR_ALERT_ICON = <CloseCircleFilled aria-hidden />;
-const ALERT_CLASS_NAMES = { root: 'app-alert', actions: 'app-alert__actions' } as const;
 
 interface AccountsListProps {
   /** Результат запроса списка: раздел не хранит копий списка, все состояния выводятся из него. */

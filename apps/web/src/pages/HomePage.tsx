@@ -1,7 +1,8 @@
-import { CheckCircleFilled, CloseCircleFilled, ExclamationCircleFilled } from '@ant-design/icons';
+import { CheckCircleFilled, ExclamationCircleFilled } from '@ant-design/icons';
 import { Alert, Button, Spin } from 'antd';
 import type { ReactNode } from 'react';
 
+import { ALERT_CLASS_NAMES, ERROR_ALERT_ICON } from '../app/feedback';
 import { PageTitle } from '../app/PageTitle';
 import { useGetHealth } from '../shared/api/generated';
 import type { HealthDegradedResponse } from '../shared/api/generated/model';
@@ -13,20 +14,15 @@ const AVAILABLE_MESSAGE = 'API доступен';
 const CHECKING_MESSAGE = 'Проверяем связь с сервером…';
 
 /*
- * Значки antd подписаны по-английски для скринридеров (`aria-label="close-circle"`).
- * Состояние уже названо текстом уведомления, поэтому значок скрыт от вспомогательных технологий.
+ * Значки antd подписаны по-английски для скринридеров (`aria-label="exclamation-circle"`).
+ * Состояние уже названо текстом уведомления, поэтому значки скрыты от вспомогательных технологий.
+ * Значок ошибки и классы уведомления — общие для приложения (`app/feedback`).
  */
 const ALERT_ICONS = {
   success: <CheckCircleFilled aria-hidden />,
   warning: <ExclamationCircleFilled aria-hidden />,
-  error: <CloseCircleFilled aria-hidden />,
+  error: ERROR_ALERT_ICON,
 } as const;
-
-/**
- * Классы уведомления с действием: `app-alert` разрешает перенос строк, а блок действия
- * `app-alert__actions` в `styles.css` на узком экране переносится под текст.
- */
-const ALERT_CLASS_NAMES = { root: 'app-alert', actions: 'app-alert__actions' } as const;
 
 /**
  * 503 с телом `status: "degraded"` — единственный особый случай: контракт объявляет
