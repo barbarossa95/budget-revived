@@ -14,7 +14,8 @@ import pytest
 from sqlalchemy.dialects import sqlite
 
 from app.core.db import PRIVATE_DIRECTORY_MODE, Database
-from app.models.account import Account
+from app.models.account import Account, AccountShare
+from app.models.account_invite import AccountInvite
 from app.models.user import User
 from tests.helpers import (
     ALEMBIC_DIR,
@@ -29,8 +30,8 @@ from tests.helpers import (
 )
 
 # Таблицы чистой базы после `upgrade head`: служебная таблица Alembic и таблицы ревизий
-# (`users`, `accounts`) — по имени.
-TABLES_AT_HEAD = ["accounts", "alembic_version", "users"]
+# (`users`, `accounts`, `account_invites`, `account_shares`) — по имени.
+TABLES_AT_HEAD = ["account_invites", "account_shares", "accounts", "alembic_version", "users"]
 
 # Однодневная модель: живёт только во временном каталоге и в метаданных дочернего
 # процесса, поэтому в реальном приложении и в контракте ничего не появляется.
@@ -477,10 +478,12 @@ async def test_timestamps_of_migrated_accounts_are_read_as_aware_utc(tmp_path: P
     assert stored.updated_at == datetime(2000, 1, 1, 6, 30, tzinfo=UTC)
 
 
-def test_downgrade_previous_revision_removes_accounts_table(tmp_path: Path) -> None:
-    """Откат ревизии счетов (`downgrade -1`) удаляет `accounts`, оставляя `users`;
-    повторное применение создаёт таблицу снова."""
-    database_file = tmp_path / "accounts-downgrade" / "app.db"
+def test_downgrade_previous_revision_removes_sharing_tables(tmp_path: Path) -> None:
+    """Откат ревизии совместного доступа (`downgrade -1`) удаляет только `account_invites`
+    и `account_shares`, оставляя `users` и `accounts`; откат до ревизии счетов
+    (`downgrade 6d152799b612`) снимает ещё и `accounts`; повторное применение возвращает
+    все таблицы."""
+    database_file = tmp_path / "sharing-downgrade" / "app.db"
     url = sqlite_url(database_file)
     assert run_alembic(url, "upgrade", "head").returncode == 0
     assert sqlite_tables(database_file) == TABLES_AT_HEAD
@@ -488,9 +491,180 @@ def test_downgrade_previous_revision_removes_accounts_table(tmp_path: Path) -> N
     reverted = run_alembic(url, "downgrade", "-1")
 
     assert reverted.returncode == 0, reverted.stderr
+    assert sqlite_tables(database_file) == ["accounts", "alembic_version", "users"]
+
+    reverted = run_alembic(url, "downgrade", "6d152799b612")
+
+    assert reverted.returncode == 0, reverted.stderr
     assert sqlite_tables(database_file) == ["alembic_version", "users"]
     assert run_alembic(url, "upgrade", "head").returncode == 0
     assert sqlite_tables(database_file) == TABLES_AT_HEAD
+
+
+# --- Таблицы совместного доступа: ревизия `create account sharing` ---
+
+# Колонки таблиц после миграции: имя, тип, обязательность, значение по умолчанию.
+# Значений по умолчанию в базе нет — метки времени задаёт приложение (осознанные, в UTC);
+# `revoked_at` — `NULL`, пока приглашение не отозвано.
+ACCOUNT_INVITES_COLUMNS = [
+    ("id", "CHAR(32)", 1, None),
+    ("account_id", "CHAR(32)", 1, None),
+    ("token_hash", "VARCHAR(64)", 1, None),
+    ("created_by", "CHAR(32)", 1, None),
+    ("created_at", "DATETIME", 1, None),
+    ("expires_at", "DATETIME", 1, None),
+    ("revoked_at", "DATETIME", 0, None),
+]
+ACCOUNT_SHARES_COLUMNS = [
+    ("account_id", "CHAR(32)", 1, None),
+    ("user_id", "CHAR(32)", 1, None),
+    ("created_at", "DATETIME", 1, None),
+]
+
+# Прямая запись в базу, минуя приложение: запись доступа и приглашение.
+MEMBER_ID = "b" * 32
+INSERT_SHARE = "INSERT INTO account_shares (account_id, user_id, created_at) VALUES (?, ?, ?)"
+INSERT_INVITE = (
+    "INSERT INTO account_invites "
+    "(id, account_id, token_hash, created_by, created_at, expires_at, revoked_at) "
+    "VALUES (?, ?, ?, ?, ?, ?, NULL)"
+)
+
+
+def test_sharing_tables_match_the_models(tmp_path: Path) -> None:
+    """Ревизия совместного доступа создаёт обе таблицы, описанные моделями: колонки и
+    типы (`pragma_table_info`), составной первичный ключ доступа, уникальность хеша
+    токена, четыре внешних ключа с каскадом и индексы по счёту и по участнику."""
+    database_file = tmp_path / "sharing-schema" / "app.db"
+    assert run_alembic(sqlite_url(database_file), "upgrade", "head").returncode == 0
+    dialect = sqlite.dialect()
+
+    assert table_columns(database_file, "account_invites") == ACCOUNT_INVITES_COLUMNS
+    assert table_columns(database_file, "account_shares") == ACCOUNT_SHARES_COLUMNS
+    for table, model in (("account_invites", AccountInvite), ("account_shares", AccountShare)):
+        model_types = {
+            column.name: column.type.compile(dialect=dialect) for column in model.__table__.columns
+        }
+        assert {name: kind for name, kind, _, _ in table_columns(database_file, table)} == (
+            model_types
+        ), table
+
+    invites = table_definition(database_file, "account_invites")
+    assert "CONSTRAINT pk_account_invites PRIMARY KEY (id)" in invites
+    assert "CONSTRAINT uq_account_invites_token_hash UNIQUE (token_hash)" in invites
+    assert sorted(foreign_keys(database_file, "account_invites")) == [
+        ("accounts", "account_id", "id", "CASCADE"),
+        ("users", "created_by", "id", "CASCADE"),
+    ]
+    shares = table_definition(database_file, "account_shares")
+    assert "CONSTRAINT pk_account_shares PRIMARY KEY (account_id, user_id)" in shares
+    assert sorted(foreign_keys(database_file, "account_shares")) == [
+        ("accounts", "account_id", "id", "CASCADE"),
+        ("users", "user_id", "id", "CASCADE"),
+    ]
+    # Индексы есть среди прочих (автоматических — у первичного ключа и уникального
+    # ограничения), но не утверждаются единственными.
+    assert "ix_account_invites_account_id" in table_indexes(database_file, "account_invites")
+    assert "ix_account_shares_user_id" in table_indexes(database_file, "account_shares")
+
+
+def test_sharing_rows_without_account_are_rejected_and_account_delete_cascades(
+    tmp_path: Path,
+) -> None:
+    """Сценарии «Доступ без счёта» и «Счёт удалён» на прямом соединении с включёнными
+    внешними ключами (так работает движок приложения): запись доступа и приглашение со
+    счётом, которого нет, отвергаются; повторный хеш токена отвергается уникальным
+    ограничением; удаление счёта удаляет его приглашения и доступы, строки другого счёта
+    на месте."""
+    database_file = tmp_path / "sharing-cascade" / "app.db"
+    assert run_alembic(sqlite_url(database_file), "upgrade", "head").returncode == 0
+    other_account_id = "d" * 32
+    counts = (
+        "SELECT (SELECT count(*) FROM account_invites WHERE account_id = ?), "
+        "(SELECT count(*) FROM account_shares WHERE account_id = ?)"
+    )
+
+    with closing(sqlite3.connect(database_file)) as connection:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute(INSERT_USER, (USER_ID, 1, "Иван", MOMENT, MOMENT))
+        connection.execute(INSERT_USER, (MEMBER_ID, 2, "Пётр", MOMENT, MOMENT))
+
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint failed"):
+            connection.execute(INSERT_SHARE, (ACCOUNT_ID, MEMBER_ID, MOMENT))
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint failed"):
+            connection.execute(
+                INSERT_INVITE, ("1" * 32, ACCOUNT_ID, "a" * 64, USER_ID, MOMENT, MOMENT)
+            )
+        assert connection.execute(counts, (ACCOUNT_ID, ACCOUNT_ID)).fetchone() == (0, 0)
+
+        connection.execute(INSERT_ACCOUNT, (ACCOUNT_ID, "Наличные", USER_ID, MOMENT, MOMENT))
+        connection.execute(INSERT_ACCOUNT, (other_account_id, "Карта", USER_ID, MOMENT, MOMENT))
+        connection.execute(INSERT_SHARE, (ACCOUNT_ID, MEMBER_ID, MOMENT))
+        connection.execute(INSERT_INVITE, ("1" * 32, ACCOUNT_ID, "a" * 64, USER_ID, MOMENT, MOMENT))
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE constraint failed"):
+            connection.execute(
+                INSERT_INVITE, ("2" * 32, ACCOUNT_ID, "a" * 64, USER_ID, MOMENT, MOMENT)
+            )
+        connection.execute(INSERT_SHARE, (other_account_id, MEMBER_ID, MOMENT))
+        connection.execute(
+            INSERT_INVITE, ("3" * 32, other_account_id, "b" * 64, USER_ID, MOMENT, MOMENT)
+        )
+        assert connection.execute(counts, (ACCOUNT_ID, ACCOUNT_ID)).fetchone() == (1, 1)
+
+        connection.execute("DELETE FROM accounts WHERE id = ?", (ACCOUNT_ID,))
+
+        assert connection.execute(counts, (ACCOUNT_ID, ACCOUNT_ID)).fetchone() == (0, 0)
+        assert connection.execute(counts, (other_account_id, other_account_id)).fetchone() == (
+            1,
+            1,
+        )
+
+
+def test_without_foreign_keys_pragma_account_delete_keeps_sharing_rows(tmp_path: Path) -> None:
+    """Без `PRAGMA foreign_keys=ON` (прямое соединение, движок миграций) каскад не
+    работает: удаление счёта оставляет его приглашения и записи доступа — поэтому движок
+    приложения включает прагму на каждом соединении."""
+    database_file = tmp_path / "sharing-no-pragma" / "app.db"
+    assert run_alembic(sqlite_url(database_file), "upgrade", "head").returncode == 0
+    counts = "SELECT (SELECT count(*) FROM account_invites), (SELECT count(*) FROM account_shares)"
+
+    with closing(sqlite3.connect(database_file)) as connection:
+        assert connection.execute("PRAGMA foreign_keys").fetchone() == (0,)
+
+        connection.execute(INSERT_ACCOUNT, (ACCOUNT_ID, "Наличные", USER_ID, MOMENT, MOMENT))
+        connection.execute(INSERT_USER, (USER_ID, 1, "Иван", MOMENT, MOMENT))
+        connection.execute(INSERT_USER, (MEMBER_ID, 2, "Пётр", MOMENT, MOMENT))
+        connection.execute(INSERT_SHARE, (ACCOUNT_ID, MEMBER_ID, MOMENT))
+        connection.execute(INSERT_INVITE, ("1" * 32, ACCOUNT_ID, "a" * 64, USER_ID, MOMENT, MOMENT))
+        assert connection.execute(counts).fetchone() == (1, 1)
+
+        connection.execute("DELETE FROM accounts WHERE id = ?", (ACCOUNT_ID,))
+
+        assert connection.execute(counts).fetchone() == (1, 1)
+
+
+async def test_timestamps_of_migrated_shares_are_read_as_aware_utc(tmp_path: Path) -> None:
+    """Метка присоединения, записанная прямо SQL (без зоны — так её хранит SQLite),
+    читается моделью как осознанное время UTC: миграция совместного доступа и модель
+    согласованы."""
+    database_file = tmp_path / "share-timestamps" / "app.db"
+    url = sqlite_url(database_file)
+    assert run_alembic(url, "upgrade", "head").returncode == 0
+    with closing(sqlite3.connect(database_file)) as connection:
+        connection.execute(INSERT_USER, (USER_ID, 1, "Иван", MOMENT, MOMENT))
+        connection.execute(INSERT_ACCOUNT, (ACCOUNT_ID, "Наличные", USER_ID, MOMENT, MOMENT))
+        connection.execute(INSERT_SHARE, (ACCOUNT_ID, USER_ID, MOMENT))
+        connection.commit()
+
+    database = Database(url)
+    try:
+        async with database.session_factory() as session:
+            stored = await session.get(AccountShare, (uuid.UUID(ACCOUNT_ID), uuid.UUID(USER_ID)))
+    finally:
+        await database.dispose()
+
+    assert stored is not None
+    assert stored.created_at == datetime(2000, 1, 1, 6, 30, tzinfo=UTC)
 
 
 def test_alembic_ini_is_ascii_only() -> None:
@@ -550,8 +724,8 @@ def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
     repository_files = repository_alembic_files()
 
     # 1. Первая миграция по новой модели применима сразу после генерации. Вместе с
-    #    однодневной моделью создаются и таблицы приложения (`users`, `accounts`):
-    #    `env.py` импортирует модели приложения.
+    #    однодневной моделью создаются и таблицы приложения (`users`, `accounts`,
+    #    `account_invites`, `account_shares`): `env.py` импортирует модели приложения.
     write_model(sandbox, PROBE_MODEL_V1)
     created = run_with_model(sandbox, url, "revision", "--autogenerate", "-m", "create probe")
     assert created.returncode == 0, created.stderr
@@ -565,7 +739,14 @@ def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
 
     applied = run_with_model(sandbox, url, "upgrade", "head")
     assert applied.returncode == 0, applied.stderr
-    assert sqlite_tables(database_file) == ["accounts", "alembic_version", "probe", "users"]
+    assert sqlite_tables(database_file) == [
+        "account_invites",
+        "account_shares",
+        "accounts",
+        "alembic_version",
+        "probe",
+        "users",
+    ]
     assert table_columns(database_file, "probe") == PROBE_COLUMNS_V1
     # Имена ограничений — по единому соглашению `Base`: на них ссылаются следующие миграции.
     assert "CONSTRAINT pk_probe PRIMARY KEY (id)" in table_definition(database_file, "probe")

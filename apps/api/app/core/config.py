@@ -31,6 +31,8 @@ ORIGIN_PATTERN = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]+(:[0-9]+)?", re.ASCII
 
 DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS = 86400
 DEFAULT_JWT_EXPIRES_SECONDS = 7 * 24 * 60 * 60
+# Семь суток: приглашение к счёту действует неделю, если срок не задан в настройках.
+DEFAULT_INVITE_EXPIRES_SECONDS = 7 * 24 * 60 * 60
 
 # Минимальная длина ключа HS256 — как в RFC 7518 (не меньше размера хеша): PyJWT
 # предупреждает о более коротких ключах при каждой подписи и проверке.
@@ -137,6 +139,8 @@ class Settings(BaseSettings):
     )
     jwt_secret: SecretStr | None = None
     jwt_expires_seconds: int = Field(default=DEFAULT_JWT_EXPIRES_SECONDS, gt=0)
+    # Срок действия приглашения к счёту (`INVITE_EXPIRES_SECONDS`). Секретом не является.
+    invite_expires_seconds: int = Field(default=DEFAULT_INVITE_EXPIRES_SECONDS, gt=0)
     dev_auth_enabled: bool = False
 
     @field_validator("database_url")
@@ -275,5 +279,6 @@ def tooling_settings() -> Settings:
         telegram_init_data_max_age_seconds=DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS,
         jwt_secret=None,
         jwt_expires_seconds=DEFAULT_JWT_EXPIRES_SECONDS,
+        invite_expires_seconds=DEFAULT_INVITE_EXPIRES_SECONDS,
         dev_auth_enabled=False,
     )

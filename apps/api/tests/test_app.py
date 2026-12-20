@@ -300,6 +300,16 @@ def test_adding_routes_keeps_existing_operation_ids() -> None:
         ("/api/accounts", "post"): "postAccounts",
         ("/api/accounts/{account_id}", "patch"): "patchAccountsByAccountId",
         ("/api/accounts/{account_id}", "delete"): "deleteAccountsByAccountId",
+        ("/api/accounts/{account_id}/invites", "post"): "postAccountsByAccountIdInvites",
+        ("/api/accounts/{account_id}/invites", "get"): "getAccountsByAccountIdInvites",
+        ("/api/accounts/{account_id}/invites/{invite_id}", "delete"): (
+            "deleteAccountsByAccountIdInvitesByInviteId"
+        ),
+        ("/api/accounts/{account_id}/members", "get"): "getAccountsByAccountIdMembers",
+        ("/api/accounts/{account_id}/members/{user_id}", "delete"): (
+            "deleteAccountsByAccountIdMembersByUserId"
+        ),
+        ("/api/invites/join", "post"): "postInvitesJoin",
         ("/api/probes/a", "get"): "getProbesA",
         ("/api/probes/b", "get"): "getProbesB",
     }

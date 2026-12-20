@@ -14,6 +14,7 @@ from app.core import config
 from app.core.config import (
     API_DIR,
     DEFAULT_CORS_ORIGINS,
+    DEFAULT_INVITE_EXPIRES_SECONDS,
     DEFAULT_JWT_EXPIRES_SECONDS,
     DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS,
     DEV_JWT_SECRET,
@@ -42,6 +43,7 @@ ENV_VARS = (
     "TELEGRAM_INIT_DATA_MAX_AGE_SECONDS",
     "JWT_SECRET",
     "JWT_EXPIRES_SECONDS",
+    "INVITE_EXPIRES_SECONDS",
     "DEV_AUTH_ENABLED",
 )
 
@@ -119,6 +121,8 @@ def test_defaults() -> None:
     assert settings.jwt_secret is None
     assert settings.jwt_expires_seconds == DEFAULT_JWT_EXPIRES_SECONDS
     assert settings.jwt_expires_seconds == 604800
+    assert settings.invite_expires_seconds == DEFAULT_INVITE_EXPIRES_SECONDS
+    assert settings.invite_expires_seconds == 604800
     assert settings.dev_auth_enabled is False
 
 
@@ -305,6 +309,7 @@ def test_auth_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "300")
     monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
     monkeypatch.setenv("JWT_EXPIRES_SECONDS", "3600")
+    monkeypatch.setenv("INVITE_EXPIRES_SECONDS", "3600")
     monkeypatch.setenv("DEV_AUTH_ENABLED", "true")
 
     settings = make_settings()
@@ -315,6 +320,7 @@ def test_auth_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> No
     assert settings.jwt_secret is not None
     assert settings.jwt_secret.get_secret_value() == TEST_JWT_SECRET
     assert settings.jwt_expires_seconds == 3600
+    assert settings.invite_expires_seconds == 3600
     assert settings.dev_auth_enabled is True
 
 
@@ -324,6 +330,7 @@ def test_auth_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> No
         ("JWT_EXPIRES_SECONDS", "0"),
         ("JWT_EXPIRES_SECONDS", "-1"),
         ("JWT_EXPIRES_SECONDS", "soon"),
+        ("INVITE_EXPIRES_SECONDS", "0"),
         ("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "-1"),
         ("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "1.5"),
     ],
@@ -342,7 +349,11 @@ def test_out_of_range_duration_is_rejected_when_settings_are_created(
 
 @pytest.mark.parametrize(
     ("name", "value"),
-    [("JWT_EXPIRES_SECONDS", "1"), ("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "0")],
+    [
+        ("JWT_EXPIRES_SECONDS", "1"),
+        ("INVITE_EXPIRES_SECONDS", "1"),
+        ("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "0"),
+    ],
 )
 def test_boundary_durations_are_accepted(
     name: str, value: str, monkeypatch: pytest.MonkeyPatch
@@ -687,7 +698,7 @@ def test_tooling_settings_are_the_settings_of_an_empty_environment(
         "CORS_ORIGINS=https://app.example\nLOG_LEVEL=DEBUG\n"
         "TELEGRAM_BOT_TOKEN=1234567890:from-env-file\n"
         "TELEGRAM_INIT_DATA_MAX_AGE_SECONDS=1\nJWT_SECRET=from-env-file\n"
-        "JWT_EXPIRES_SECONDS=1\nDEV_AUTH_ENABLED=true\n",
+        "JWT_EXPIRES_SECONDS=1\nINVITE_EXPIRES_SECONDS=1\nDEV_AUTH_ENABLED=true\n",
         encoding="utf-8",
     )
     monkeypatch.setitem(Settings.model_config, "env_file", env_file)
@@ -698,6 +709,7 @@ def test_tooling_settings_are_the_settings_of_an_empty_environment(
     monkeypatch.setenv("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "2")
     monkeypatch.setenv("JWT_SECRET", "from-environment")
     monkeypatch.setenv("JWT_EXPIRES_SECONDS", "2")
+    monkeypatch.setenv("INVITE_EXPIRES_SECONDS", "2")
     monkeypatch.setenv("DEV_AUTH_ENABLED", "true")
 
     settings = tooling_settings()
@@ -711,6 +723,7 @@ def test_tooling_settings_are_the_settings_of_an_empty_environment(
     assert settings.dev_auth_enabled is False
     assert settings.telegram_init_data_max_age_seconds == DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS
     assert settings.jwt_expires_seconds == DEFAULT_JWT_EXPIRES_SECONDS
+    assert settings.invite_expires_seconds == DEFAULT_INVITE_EXPIRES_SECONDS
     # Каждое поле задано явно: у переменных окружения нет шанса на него повлиять.
     assert set(settings.model_fields_set) == set(Settings.model_fields)
 

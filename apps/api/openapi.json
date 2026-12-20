@@ -163,6 +163,144 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "InviteCreatedResponse": {
+        "description": "Ответ создания приглашения — единственный, где показывается токен.",
+        "properties": {
+          "created_at": {
+            "description": "Момент создания приглашения (ISO 8601, UTC).",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "Момент, после которого приглашение недействительно (ISO 8601, UTC).",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "description": "Идентификатор приглашения (UUID).",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "token": {
+            "description": "Токен приглашения. Возвращается только в этом ответе, повторно недоступен.",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "token",
+          "expires_at",
+          "created_at"
+        ],
+        "title": "InviteCreatedResponse",
+        "type": "object"
+      },
+      "InviteJoinRequest": {
+        "description": "Тело присоединения к счёту по приглашению: только токен приглашения.",
+        "properties": {
+          "token": {
+            "description": "Токен приглашения из ссылки; передаётся только в теле запроса.",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "InviteJoinRequest",
+        "type": "object"
+      },
+      "InviteListResponse": {
+        "description": "Активные приглашения счёта в порядке создания.",
+        "items": {
+          "$ref": "#/components/schemas/InviteResponse"
+        },
+        "title": "InviteListResponse",
+        "type": "array"
+      },
+      "InviteResponse": {
+        "description": "Элемент списка активных приглашений — без токена.",
+        "properties": {
+          "created_at": {
+            "description": "Момент создания приглашения (ISO 8601, UTC).",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "Момент, после которого приглашение недействительно (ISO 8601, UTC).",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "description": "Идентификатор приглашения (UUID).",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "expires_at"
+        ],
+        "title": "InviteResponse",
+        "type": "object"
+      },
+      "MemberListResponse": {
+        "description": "Владелец и участники счёта: владелец первым, далее по времени присоединения.",
+        "items": {
+          "$ref": "#/components/schemas/MemberResponse"
+        },
+        "title": "MemberListResponse",
+        "type": "array"
+      },
+      "MemberResponse": {
+        "description": "Участник счёта — владелец или пользователь, которому предоставлен доступ.",
+        "properties": {
+          "joined_at": {
+            "description": "Момент присоединения (ISO 8601, UTC); у владельца — момент создания счёта.",
+            "format": "date-time",
+            "title": "Joined At",
+            "type": "string"
+          },
+          "name": {
+            "description": "Текущее имя пользователя.",
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "description": "Роль пользователя в счёте: `owner` — владелец, `member` — участник с совместным доступом.",
+            "enum": [
+              "owner",
+              "member"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "user_id": {
+            "description": "Идентификатор пользователя (UUID).",
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "name",
+          "role",
+          "joined_at"
+        ],
+        "title": "MemberResponse",
+        "type": "object"
+      },
       "TelegramLoginRequest": {
         "description": "Тело входа: данные `initData` Mini App в том виде, в каком их прислал Telegram.",
         "properties": {
@@ -290,7 +428,7 @@
   "paths": {
     "/api/accounts": {
       "get": {
-        "description": "Возвращает счета, доступные пользователю, в порядке создания:\nпо возрастанию времени создания, при равном времени — по возрастанию идентификатора.",
+        "description": "Возвращает счета, доступные пользователю, — собственные и общие (с совместным\nдоступом), — в порядке создания: по возрастанию времени создания, при равном времени —\nпо возрастанию идентификатора.",
         "operationId": "getAccounts",
         "responses": {
           "200": {
@@ -386,7 +524,7 @@
     },
     "/api/accounts/{account_id}": {
       "delete": {
-        "description": "Удаляет счёт, которым владеет пользователь.\n\nСчёт, которого нет или который недоступен пользователю, отвечает 404.",
+        "description": "Удаляет счёт, которым владеет пользователь, вместе с его приглашениями и доступами.\n\nСчёт, которого нет или который недоступен пользователю, отвечает 404; участнику\nсчёта — 403.",
         "operationId": "deleteAccountsByAccountId",
         "parameters": [
           {
@@ -413,6 +551,16 @@
               }
             },
             "description": "Недействительный или просроченный токен"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт доступен пользователю, но управлять им может только владелец"
           },
           "404": {
             "content": {
@@ -443,7 +591,7 @@
         "summary": "Удаление счёта"
       },
       "patch": {
-        "description": "Переименовывает счёт, которым владеет пользователь.\n\nИмя — 1–100 символов после отбрасывания пробелов по краям. Счёт, которого нет или\nкоторый недоступен пользователю, отвечает 404.",
+        "description": "Переименовывает счёт, которым владеет пользователь.\n\nИмя — 1–100 символов после отбрасывания пробелов по краям. Счёт, которого нет или\nкоторый недоступен пользователю, отвечает 404; участнику счёта — 403.",
         "operationId": "patchAccountsByAccountId",
         "parameters": [
           {
@@ -488,6 +636,16 @@
             },
             "description": "Недействительный или просроченный токен"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт доступен пользователю, но управлять им может только владелец"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -525,6 +683,397 @@
           }
         ],
         "summary": "Переименование счёта"
+      }
+    },
+    "/api/accounts/{account_id}/invites": {
+      "get": {
+        "description": "Активные — не отозванные и не истёкшие — приглашения счёта, которым владеет\nпользователь, в порядке создания. Токены не возвращаются: токен показывается только\nв ответе создания приглашения.",
+        "operationId": "getAccountsByAccountIdInvites",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт доступен пользователю, но управлять им может только владелец"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт не существует или недоступен пользователю"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Активные приглашения"
+      },
+      "post": {
+        "description": "Создаёт приглашение к счёту, которым владеет пользователь. Тела запроса нет.\n\nТокен показывается только в этом ответе и повторно недоступен: в базе хранится его\nхеш. Ссылку составляет клиент — `<origin>/join/<token>` или\n`https://t.me/<bot_username>/app?startapp=<token>`. Приглашение действует\n`INVITE_EXPIRES_SECONDS` секунд и принимается любым числом пользователей до отзыва.\nКогда активных приглашений счёта уже 20, ответ — 409.",
+        "operationId": "postAccountsByAccountIdInvites",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteCreatedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт доступен пользователю, но управлять им может только владелец"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт не существует или недоступен пользователю"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Активных приглашений счёта уже 20: отзовите одно из них или дождитесь истечения срока"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Создание приглашения"
+      }
+    },
+    "/api/accounts/{account_id}/invites/{invite_id}": {
+      "delete": {
+        "description": "Отзывает действующее приглашение счёта, которым владеет пользователь: ссылка\nперестаёт работать сразу, а место освобождается для нового приглашения.\n\nПриглашение неизвестное, уже отозванное, истёкшее или принадлежащее другому счёту —\n404 (существование приглашения в другом счёте не раскрывается).",
+        "operationId": "deleteAccountsByAccountIdInvitesByInviteId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "invite_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Invite Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт доступен пользователю, но управлять им может только владелец"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт недоступен; приглашение неизвестно, отозвано, истекло или принадлежит другому счёту"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Отзыв приглашения"
+      }
+    },
+    "/api/accounts/{account_id}/members": {
+      "get": {
+        "description": "Владелец и участники счёта, доступного пользователю (владельцу или участнику):\nвладелец первым — с моментом создания счёта, далее участники по времени\nприсоединения.",
+        "operationId": "getAccountsByAccountIdMembers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт не существует или недоступен пользователю"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Участники счёта"
+      }
+    },
+    "/api/accounts/{account_id}/members/{user_id}": {
+      "delete": {
+        "description": "Удаляет участника из счёта, которым владеет пользователь.\n\nУдалённый сразу теряет доступ к счёту, а все действующие приглашения счёта\nотзываются: остальным приглашённым понадобится новая ссылка. Пользователь — не\nучастник этого счёта (в том числе уже удалённый) — 404, приглашения не меняются;\nпопытка удалить владельца — 422.",
+        "operationId": "deleteAccountsByAccountIdMembersByUserId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт доступен пользователю, но управлять им может только владелец"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт недоступен; пользователь не участник этого счёта"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HTTPValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Ошибка валидации запроса либо попытка удалить владельца счёта"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Удаление участника"
       }
     },
     "/api/auth/dev": {
@@ -672,6 +1221,90 @@
           }
         },
         "summary": "Проверка здоровья"
+      }
+    },
+    "/api/invites/join": {
+      "post": {
+        "description": "Присоединяет пользователя к счёту приглашения и возвращает счёт с `role` `member`.\n\nТокен передаётся в теле запроса, а не в адресе: адреса запросов попадают в журнал\nдоступа. Для участника запрос идемпотентен; владелец счёта получает 409; неизвестный,\nотозванный или истёкший токен — 404.",
+        "operationId": "postInvitesJoin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteJoinRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Токен приглашения неизвестен, отозван или истёк"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Отправитель запроса — владелец счёта"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Тело запроса превышает 64 КиБ"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Присоединение по приглашению"
       }
     },
     "/api/me": {

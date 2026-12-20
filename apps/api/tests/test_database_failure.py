@@ -1,6 +1,7 @@
-"""Тесты отказа базы данных на маршрутах входа, `/api/me` и `/api/accounts`: клиент получает
-общий 500, а журнал и трейсбек сервера — только класс ошибки, без параметров SQL (имени
-пользователя, идентификатора Telegram, идентификатора пользователя в базе)."""
+"""Тесты отказа базы данных на маршрутах входа, `/api/me`, `/api/accounts` и присоединения
+по приглашению: клиент получает общий 500, а журнал и трейсбек сервера — только класс
+ошибки, без параметров SQL (имени пользователя, идентификатора Telegram, идентификатора
+пользователя в базе, токена приглашения)."""
 
 import logging
 import traceback
@@ -16,6 +17,7 @@ from fastapi import FastAPI
 from app.api.auth import UserWriteError
 from app.core.config import DEV_JWT_SECRET, TEST_JWT_SECRET
 from app.main import INTERNAL_SERVER_ERROR_DETAIL, create_app
+from app.models.account_invite import generate_invite_token, hash_invite_token
 from app.models.user import upsert_user
 from tests.helpers import (
     BASE_URL,
@@ -32,6 +34,7 @@ TELEGRAM_PATH = "/api/auth/telegram"
 DEV_PATH = "/api/auth/dev"
 ME_PATH = "/api/me"
 ACCOUNTS_PATH = "/api/accounts"
+JOIN_PATH = "/api/invites/join"
 INTERNAL_SERVER_ERROR_BODY = {"detail": INTERNAL_SERVER_ERROR_DETAIL}
 NAME = "Аполлинарий"
 LAST_NAME = "Петров"
@@ -227,4 +230,44 @@ async def test_accounts_on_database_without_accounts_table_logs_no_statement_par
         TEST_JWT_SECRET,
         DEV_JWT_SECRET,
     ):
+        assert internal not in log, internal
+
+
+async def test_join_on_database_without_invites_table_logs_no_token(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Сценарий «Таблица приглашений недоступна» (требование «Сбой базы на маршрутах
+    совместного доступа не раскрывает токен»): база доведена только до ревизии счетов —
+    реальный случай, когда существующая база разработки не доведена до новой миграции.
+    `POST /api/invites/join` с действительным токеном доступа отвечает общим 500, а в
+    журнале есть класс ошибки и отметка о скрытых параметрах, но нет токена приглашения,
+    его хеша, токена доступа и идентификатора пользователя."""
+    url = sqlite_url(tmp_path / "accounts-only" / "app.db")
+    assert run_alembic(url, "upgrade", "fb07b37c0154").returncode == 0
+    app = create_app(make_test_settings(database_url=url))
+    async with running(app):
+        async with app_session(app) as session:
+            user_id = await upsert_user(
+                session, telegram_id=unique_telegram_id(), name=f"{NAME} {LAST_NAME}"
+            )
+            await session.commit()
+        token = make_token(str(user_id), issued_at=now(), lifetime=3600)
+        invite_token = generate_invite_token()
+        with caplog.at_level(logging.DEBUG, logger="app"):
+            async with client_of(app, raise_app_exceptions=False) as client:
+                response = await client.post(
+                    JOIN_PATH, json={"token": invite_token}, headers=bearer_headers(token)
+                )
+
+    assert response.status_code == 500
+    assert response.json() == INTERNAL_SERVER_ERROR_BODY
+    log = rendered_log(caplog)
+    # Причина видна — классом ошибки и текстом оператора без значений: таблицы нет.
+    assert "OperationalError" in log
+    assert "no such table: account_invites" in log
+    assert "[SQL parameters hidden due to hide_parameters=True]" in log
+    for secret in (invite_token, hash_invite_token(invite_token), token):
+        assert secret not in log
+        assert secret not in response.text
+    for internal in (str(user_id), user_id.hex, "[parameters:", NAME, LAST_NAME):
         assert internal not in log, internal

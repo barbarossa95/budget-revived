@@ -12,9 +12,12 @@ from fastapi import APIRouter, FastAPI
 from pydantic import BaseModel
 
 from app import __version__, cli
-from app.api.accounts import ACCOUNT_NOT_FOUND_DESCRIPTION
 from app.api.auth import INVALID_INIT_DATA_DETAIL
-from app.api.deps import UNAUTHORIZED_DETAIL
+from app.api.deps import (
+    ACCOUNT_NOT_FOUND_DESCRIPTION,
+    OWNER_ONLY_DESCRIPTION,
+    UNAUTHORIZED_DETAIL,
+)
 from app.api.router import API_PREFIX
 from app.core import openapi as openapi_module
 from app.core.openapi import (
@@ -81,6 +84,12 @@ def test_all_operation_ids_are_unique() -> None:
         "postAccounts",
         "patchAccountsByAccountId",
         "deleteAccountsByAccountId",
+        "postAccountsByAccountIdInvites",
+        "getAccountsByAccountIdInvites",
+        "deleteAccountsByAccountIdInvitesByInviteId",
+        "getAccountsByAccountIdMembers",
+        "deleteAccountsByAccountIdMembersByUserId",
+        "postInvitesJoin",
     ]
     assert len(set(identifiers)) == len(identifiers)
 
@@ -456,6 +465,12 @@ def test_security_scheme_is_declared_once_and_only_for_protected_routes() -> Non
         "postAccounts",
         "deleteAccountsByAccountId",
         "patchAccountsByAccountId",
+        "getAccountsByAccountIdInvites",
+        "postAccountsByAccountIdInvites",
+        "deleteAccountsByAccountIdInvitesByInviteId",
+        "getAccountsByAccountIdMembers",
+        "deleteAccountsByAccountIdMembersByUserId",
+        "postInvitesJoin",
         "getMe",
     ]
     assert "security" not in operation_of(contract, "/api/health", "get")
@@ -595,9 +610,11 @@ ACCOUNT_ERROR_RESPONSES = [
     (ACCOUNTS_LIST_PATH, "post", "401", UNAUTHORIZED_DETAIL),
     (ACCOUNTS_LIST_PATH, "post", "413", REQUEST_TOO_LARGE_DETAIL),
     (ACCOUNTS_ITEM_PATH, "patch", "401", UNAUTHORIZED_DETAIL),
+    (ACCOUNTS_ITEM_PATH, "patch", "403", OWNER_ONLY_DESCRIPTION),
     (ACCOUNTS_ITEM_PATH, "patch", "404", ACCOUNT_NOT_FOUND_DESCRIPTION),
     (ACCOUNTS_ITEM_PATH, "patch", "413", REQUEST_TOO_LARGE_DETAIL),
     (ACCOUNTS_ITEM_PATH, "delete", "401", UNAUTHORIZED_DETAIL),
+    (ACCOUNTS_ITEM_PATH, "delete", "403", OWNER_ONLY_DESCRIPTION),
     (ACCOUNTS_ITEM_PATH, "delete", "404", ACCOUNT_NOT_FOUND_DESCRIPTION),
 ]
 
@@ -606,8 +623,8 @@ ACCOUNT_ERROR_RESPONSES = [
 def test_accounts_error_responses_are_documented_with_project_error_model(
     path: str, method: str, code: str, description: str
 ) -> None:
-    """Коды 401 (все четыре операции), 404 (переименование и удаление) и 413 (создание и
-    переименование) описаны с моделью ошибки проекта."""
+    """Коды 401 (все четыре операции), 403 (переименование и удаление), 404 (переименование
+    и удаление) и 413 (создание и переименование) описаны с моделью ошибки проекта."""
     response = operation_of(committed_contract(), path, method)["responses"][code]
 
     assert response["description"] == description
@@ -664,12 +681,228 @@ def test_contract_contains_accounts_schemas() -> None:
 
 def test_accounts_descriptions_for_the_client_are_in_the_contract() -> None:
     """Сценарий «Описания для клиента»: описание операции `getAccounts` сообщает порядок
-    списка; поля `name` схемы запроса и `role` схемы ответа имеют непустое описание."""
+    списка и упоминает общие счета; поля `name` схемы запроса и `role` схемы ответа имеют
+    непустое описание."""
     contract = committed_contract()
 
-    assert "в порядке создания" in operation_of(contract, ACCOUNTS_LIST_PATH, "get")["description"]
+    description = operation_of(contract, ACCOUNTS_LIST_PATH, "get")["description"]
+    assert "в порядке создания" in description
+    assert "общие" in description
     assert schema_of(contract, "AccountNameRequest")["properties"]["name"]["description"]
     assert schema_of(contract, "AccountResponse")["properties"]["role"]["description"]
+
+
+# --- Контракт совместного доступа: сценарии требований «Контракт содержит операции
+# приглашений», «Контракт содержит операции участников и присоединения», «Контракт описывает
+# ответы операций совместного доступа» и «Контракт описывает обе формы ответа 422 удаления
+# участника» ---
+
+INVITES_PATH = "/api/accounts/{account_id}/invites"
+INVITE_PATH = "/api/accounts/{account_id}/invites/{invite_id}"
+MEMBERS_PATH = "/api/accounts/{account_id}/members"
+MEMBER_PATH = "/api/accounts/{account_id}/members/{user_id}"
+JOIN_PATH = "/api/invites/join"
+
+# «Путь, метод, operationId, схема тела или `None`, код успеха, схема успеха или `None`,
+# параметры пути» — в порядке регистрации маршрутов.
+SHARING_OPERATIONS = [
+    (
+        INVITES_PATH,
+        "post",
+        "postAccountsByAccountIdInvites",
+        None,
+        "201",
+        "InviteCreatedResponse",
+        ["account_id"],
+    ),
+    (
+        INVITES_PATH,
+        "get",
+        "getAccountsByAccountIdInvites",
+        None,
+        "200",
+        "InviteListResponse",
+        ["account_id"],
+    ),
+    (
+        INVITE_PATH,
+        "delete",
+        "deleteAccountsByAccountIdInvitesByInviteId",
+        None,
+        "204",
+        None,
+        ["account_id", "invite_id"],
+    ),
+    (
+        MEMBERS_PATH,
+        "get",
+        "getAccountsByAccountIdMembers",
+        None,
+        "200",
+        "MemberListResponse",
+        ["account_id"],
+    ),
+    (
+        MEMBER_PATH,
+        "delete",
+        "deleteAccountsByAccountIdMembersByUserId",
+        None,
+        "204",
+        None,
+        ["account_id", "user_id"],
+    ),
+    (JOIN_PATH, "post", "postInvitesJoin", "InviteJoinRequest", "200", "AccountResponse", []),
+]
+MEMBER_REMOVAL = "deleteAccountsByAccountIdMembersByUserId"
+
+# «operationId → документированные коды ошибок» — кроме успеха и штатного 422.
+SHARING_ERROR_CODES = {
+    "postAccountsByAccountIdInvites": {"401", "403", "404", "409"},
+    "getAccountsByAccountIdInvites": {"401", "403", "404"},
+    "deleteAccountsByAccountIdInvitesByInviteId": {"401", "403", "404"},
+    "getAccountsByAccountIdMembers": {"401", "404"},
+    MEMBER_REMOVAL: {"401", "403", "404"},
+    "postInvitesJoin": {"401", "404", "409", "413"},
+}
+HTTP_VALIDATION_SCHEMA = {"$ref": "#/components/schemas/HTTPValidationError"}
+
+
+def test_contract_contains_sharing_operations() -> None:
+    """Сценарии «Файл контракта актуален», «Схемы приглашений» и «Схемы участников и
+    присоединения»: шесть операций с заданными `operationId`, параметрами пути в формате
+    UUID, телом (обязательное — только у присоединения) и кодами успеха с именованными
+    схемами; `requestBody` у операций без тела нет; набор кодов каждой операции — успех,
+    штатный 422 и только запланированные ошибки; служебных схем в контракте нет."""
+    contract = committed_contract()
+
+    for (
+        path,
+        method,
+        operation_id,
+        body,
+        success_code,
+        success_schema,
+        parameters,
+    ) in SHARING_OPERATIONS:
+        operation = operation_of(contract, path, method)
+        assert operation["operationId"] == operation_id
+        assert operation["security"] == ACCOUNT_SECURITY, operation_id
+        assert [parameter["name"] for parameter in operation.get("parameters", [])] == parameters
+        for parameter in operation.get("parameters", []):
+            assert (
+                parameter["in"],
+                parameter["required"],
+                parameter["schema"]["type"],
+                parameter["schema"]["format"],
+            ) == ("path", True, "string", "uuid"), (operation_id, parameter)
+        if body is None:
+            assert "requestBody" not in operation, operation_id
+        else:
+            assert operation["requestBody"]["required"] is True, operation_id
+            assert json_schema_of(operation["requestBody"]) == {
+                "$ref": f"#/components/schemas/{body}"
+            }, operation_id
+        success = operation["responses"][success_code]
+        if success_schema is None:
+            assert success == {"description": "Successful Response"}, operation_id
+        else:
+            assert json_schema_of(success) == {"$ref": f"#/components/schemas/{success_schema}"}, (
+                operation_id
+            )
+        assert set(operation["responses"]) == {
+            success_code,
+            "422",
+            *SHARING_ERROR_CODES[operation_id],
+        }, operation_id
+
+    assert not [name for name in contract["components"]["schemas"] if name.startswith("Probe")]
+    assert '"title": "Response ' not in json.dumps(contract, ensure_ascii=False)
+
+
+def test_sharing_error_responses_are_documented_with_project_error_model() -> None:
+    """Сценарии «Коды ответов» и «Единая схема безопасности»: 401 — у всех шести операций;
+    403 — у создания, списка и отзыва приглашений и удаления участника; 404 — у всех
+    шести; 409 — у создания приглашения и присоединения; 413 — у присоединения; каждый из
+    этих ответов описан моделью ошибки проекта с непустым описанием, а схема безопасности
+    в контракте по-прежнему одна."""
+    contract = committed_contract()
+
+    for path, method, operation_id, *_ in SHARING_OPERATIONS:
+        responses = operation_of(contract, path, method)["responses"]
+        for code in SHARING_ERROR_CODES[operation_id]:
+            assert json_schema_of(responses[code]) == ERROR_SCHEMA, (operation_id, code)
+            assert responses[code]["description"], (operation_id, code)
+    assert set(contract["components"]["securitySchemes"]) == {"HTTPBearer"}
+
+
+def test_member_removal_422_is_a_union_of_both_error_shapes() -> None:
+    """Сценарий «Две формы 422»: ответ 422 удаления участника — `anyOf` ровно из двух
+    ссылок, на `HTTPValidationError` и `ErrorResponse`, с непустым описанием; у остальных
+    пяти операций 422 — стандартная ссылка на `HTTPValidationError`; все три компонента
+    присутствуют в контракте."""
+    contract = committed_contract()
+
+    removal_422 = operation_of(contract, MEMBER_PATH, "delete")["responses"]["422"]
+    assert json_schema_of(removal_422) == {"anyOf": [HTTP_VALIDATION_SCHEMA, ERROR_SCHEMA]}
+    assert removal_422["description"]
+    for path, method, operation_id, *_ in SHARING_OPERATIONS:
+        if operation_id != MEMBER_REMOVAL:
+            operation = operation_of(contract, path, method)
+            assert json_schema_of(operation["responses"]["422"]) == HTTP_VALIDATION_SCHEMA
+    assert {"HTTPValidationError", "ValidationError", "ErrorResponse"} <= set(
+        contract["components"]["schemas"]
+    )
+
+
+def test_contract_contains_sharing_schemas() -> None:
+    """Схемы совместного доступа: тело присоединения — обязательный `token` (строка
+    1–128 символов); ответ создания — обязательные `id`, `token`, `expires_at`,
+    `created_at`; элемент списка приглашений — `id`, `created_at`, `expires_at` без токена;
+    участник — `user_id`, `name`, `role` (`owner` | `member`), `joined_at` с описаниями
+    полей; оба списка — именованные компоненты-массивы."""
+    contract = committed_contract()
+
+    join = schema_of(contract, "InviteJoinRequest")
+    assert join["required"] == ["token"]
+    assert set(join["properties"]) == {"token"}
+    assert (
+        join["properties"]["token"]["type"],
+        join["properties"]["token"]["minLength"],
+        join["properties"]["token"]["maxLength"],
+    ) == ("string", 1, 128)
+
+    assert set(schema_of(contract, "InviteCreatedResponse")["required"]) == {
+        "id",
+        "token",
+        "expires_at",
+        "created_at",
+    }
+    assert set(schema_of(contract, "InviteResponse")["required"]) == {
+        "id",
+        "created_at",
+        "expires_at",
+    }
+    invite_list = schema_of(contract, "InviteListResponse")
+    assert (invite_list["type"], invite_list["items"]) == (
+        "array",
+        {"$ref": "#/components/schemas/InviteResponse"},
+    )
+
+    member = schema_of(contract, "MemberResponse")
+    assert set(member["required"]) == {"user_id", "name", "role", "joined_at"}
+    properties = member["properties"]
+    assert properties["role"]["enum"] == ["owner", "member"]
+    assert (
+        properties["user_id"]["format"],
+        properties["name"]["type"],
+        properties["joined_at"]["format"],
+    ) == ("uuid", "string", "date-time")
+    assert all("description" in property for property in properties.values())
+    member_list = schema_of(contract, "MemberListResponse")
+    assert (member_list["type"], member_list["items"]) == (
+        "array",
+        {"$ref": "#/components/schemas/MemberResponse"},
+    )
 
 
 class ProbeCreateRequest(BaseModel):

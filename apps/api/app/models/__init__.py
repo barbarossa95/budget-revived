@@ -1,6 +1,7 @@
 """Модели SQLAlchemy."""
 
-from app.models.account import Account
+from app.models.account import Account, AccountShare
+from app.models.account_invite import AccountInvite
 from app.models.user import User
 
-__all__ = ["Account", "User"]
+__all__ = ["Account", "AccountInvite", "AccountShare", "User"]

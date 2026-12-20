@@ -1,6 +1,6 @@
-"""Тесты доступа к данным счетов без HTTP: список видимости, переименование и удаление
-только своих счетов (независимо от того, как широко задана видимость), роль, метки времени
-и каскадное удаление вместе с владельцем."""
+"""Тесты доступа к данным счетов без HTTP: список видимости (свои и общие счета), поиск
+видимого счёта, переименование и удаление только своих счетов (независимо от того, как
+широко задана видимость), участники счёта, роль, метки времени и каскадное удаление."""
 
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -14,8 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import account as account_model
 from app.models.account import (
     Account,
+    AccountShare,
+    add_account_member,
     delete_owned_account,
+    find_visible_account,
+    is_owned_by,
+    list_account_members,
     list_visible_accounts,
+    remove_account_member,
     rename_owned_account,
     role_of,
 )
@@ -64,6 +70,22 @@ async def stored_account(
 async def existing_accounts(session: AsyncSession, *account_ids: uuid.UUID) -> set[uuid.UUID]:
     """Те из заданных счетов, что остались в базе (база у тестов общая)."""
     statement = select(Account.id).where(Account.id.in_(account_ids))
+    return set((await session.execute(statement)).scalars().all())
+
+
+async def share_joined_at(
+    session: AsyncSession, account_id: uuid.UUID, user_id: uuid.UUID
+) -> datetime | None:
+    """Время присоединения участника или `None`, если записи доступа нет."""
+    statement = select(AccountShare.created_at).where(
+        AccountShare.account_id == account_id, AccountShare.user_id == user_id
+    )
+    return (await session.execute(statement)).scalar_one_or_none()
+
+
+async def member_ids(session: AsyncSession, account_id: uuid.UUID) -> set[uuid.UUID]:
+    """Участники счёта в базе (без владельца)."""
+    statement = select(AccountShare.user_id).where(AccountShare.account_id == account_id)
     return set((await session.execute(statement)).scalars().all())
 
 
@@ -206,11 +228,11 @@ async def test_delete_removes_only_own_account_and_only_once(app: FastAPI) -> No
 async def test_write_operators_keep_to_ownership_however_wide_visibility_gets(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Операторы записи фильтруются владением, а не видимостью. Сейчас условия совпадают,
-    и замена одного другим в операторе была бы незаметна; поэтому здесь видимость
-    искусственно расширена до «всё видно» (`visible_to` → `true()`) — так, как это сделает
-    `account-sharing-be`. Чужой счёт попадает в список, но переименование возвращает
-    `None`, удаление — 0, и счёт не меняется (маршрут отвечает на это 404)."""
+    """Операторы записи фильтруются владением, а не видимостью. Для пользователя без
+    общего доступа оба условия дают одно и то же, и замена одного другим в операторе была
+    бы незаметна; поэтому здесь видимость искусственно расширена до «всё видно»
+    (`visible_to` → `true()`). Чужой счёт попадает в список, но переименование возвращает
+    `None`, удаление — 0, и счёт не меняется (маршрут отвечает на это 403)."""
     monkeypatch.setattr(account_model, "visible_to", lambda user_id: true())
     async with running(app), app_session(app) as session:
         owner_id = await add_user(session)
@@ -260,6 +282,162 @@ async def test_write_functions_do_not_commit(app: FastAPI) -> None:
             await delete_owned_account(writer, account_id=account_id, user_id=owner_id)
         async with app_session(app) as reader:
             assert await existing_accounts(reader, account_id) == {account_id}
+
+
+# --- Видимые счета и участники счёта ---
+
+
+async def test_visible_account_is_found_for_owner_and_member_only(app: FastAPI) -> None:
+    """Видимы собственные счета и счета с предоставленным доступом: `find_visible_account`
+    находит счёт для владельца и участника и возвращает `None` для постороннего и
+    несуществующего идентификатора; `is_owned_by` отличает владельца от участника."""
+    async with running(app):
+        async with app_session(app) as session:
+            owner_id = await add_user(session)
+            member_id = await add_user(session, "Пётр Иванов")
+            outsider_id = await add_user(session, "Сидор Сидоров")
+            account_id = await add_account(session, owner_id=owner_id, name="Семейный")
+            session.add(AccountShare(account_id=account_id, user_id=member_id, created_at=LONG_AGO))
+            await session.commit()
+
+        async with app_session(app) as reader:
+            found = {
+                user_id: await find_visible_account(reader, account_id=account_id, user_id=user_id)
+                for user_id in (owner_id, member_id, outsider_id)
+            }
+            missing = await find_visible_account(reader, account_id=uuid.uuid4(), user_id=owner_id)
+            listed = await list_visible_accounts(reader, user_id=member_id)
+
+    own, shared = found[owner_id], found[member_id]
+    assert own is not None and shared is not None
+    assert is_owned_by(own, owner_id) is True
+    assert is_owned_by(shared, member_id) is False
+    assert found[outsider_id] is None
+    assert missing is None
+    assert [account.id for account in listed] == [account_id]
+
+
+async def test_members_are_listed_owner_first_then_by_join_time(app: FastAPI) -> None:
+    """Список участников: владелец первым с `joined_at` счёта, далее участники по времени
+    присоединения, при равном — по `user_id`; имена — текущие имена пользователей."""
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    async with running(app):
+        async with app_session(app) as session:
+            owner_id = await add_user(session)
+            later_id = await add_user(session, "Пётр Иванов")
+            earlier_id = await add_user(session, "Сидор Сидоров")
+            account_id = await add_account(
+                session, owner_id=owner_id, name="Семейный", created_at=created
+            )
+            session.add_all(
+                [
+                    AccountShare(
+                        account_id=account_id,
+                        user_id=later_id,
+                        created_at=created + timedelta(hours=2),
+                    ),
+                    AccountShare(
+                        account_id=account_id,
+                        user_id=earlier_id,
+                        created_at=created + timedelta(hours=1),
+                    ),
+                ]
+            )
+            await session.commit()
+            # Имя изменилось после присоединения — в списке должно быть текущее имя.
+            await session.execute(
+                update(User).where(User.id == earlier_id).values(name="Новое имя")
+            )
+            await session.commit()
+
+        async with app_session(app) as reader:
+            account = await reader.get(Account, account_id)
+            assert account is not None
+            members = await list_account_members(reader, account=account)
+
+    assert [(member.user_id, member.name, member.role, member.joined_at) for member in members] == [
+        (owner_id, "Иван Петров", "owner", created),
+        (earlier_id, "Новое имя", "member", created + timedelta(hours=1)),
+        (later_id, "Пётр Иванов", "member", created + timedelta(hours=2)),
+    ]
+
+
+async def test_add_and_remove_member(app: FastAPI) -> None:
+    """Присоединение идемпотентно одним оператором: первый вызов — `True`, повторный —
+    `False`, строка одна и время присоединения прежнее; удаление — 1 для участника,
+    0 для постороннего и повторно. Ни одна из функций не фиксирует сессию: закрытая
+    без `commit()`, она не оставляет изменений."""
+    first_joined = datetime(2026, 5, 1, tzinfo=UTC)
+    async with running(app):
+        async with app_session(app) as session:
+            owner_id = await add_user(session)
+            member_id = await add_user(session, "Пётр Иванов")
+            outsider_id = await add_user(session, "Сидор Сидоров")
+            account_id = await add_account(session, owner_id=owner_id, name="Семейный")
+
+        async with app_session(app) as writer:
+            await add_account_member(
+                writer, account_id=account_id, user_id=member_id, now=first_joined
+            )
+        async with app_session(app) as reader:
+            assert await share_joined_at(reader, account_id, member_id) is None
+
+        async with app_session(app) as writer:
+            added = await add_account_member(
+                writer, account_id=account_id, user_id=member_id, now=first_joined
+            )
+            await writer.commit()
+            repeated = await add_account_member(
+                writer,
+                account_id=account_id,
+                user_id=member_id,
+                now=first_joined + timedelta(days=1),
+            )
+            await writer.commit()
+        async with app_session(app) as reader:
+            joined_at = await share_joined_at(reader, account_id, member_id)
+
+        async with app_session(app) as writer:
+            removed = [
+                await remove_account_member(writer, account_id=account_id, user_id=outsider_id),
+                await remove_account_member(writer, account_id=account_id, user_id=member_id),
+            ]
+            await writer.commit()
+            removed_again = await remove_account_member(
+                writer, account_id=account_id, user_id=member_id
+            )
+        async with app_session(app) as reader:
+            leftover = await share_joined_at(reader, account_id, member_id)
+
+    assert (added, repeated) == (True, False)
+    assert joined_at == first_joined
+    assert (removed, removed_again, leftover) == ([0, 1], 0, None)
+
+
+async def test_deleting_member_user_removes_their_shares(app: FastAPI) -> None:
+    """Сценарий «Пользователь удалён»: записи доступа удаляются вместе с пользователем
+    (`ON DELETE CASCADE` на движке приложения), записи доступа других участников остаются."""
+    async with running(app):
+        async with app_session(app) as session:
+            owner_id = await add_user(session)
+            member_id = await add_user(session, "Пётр Иванов")
+            kept_id = await add_user(session, "Сидор Сидоров")
+            account_id = await add_account(session, owner_id=owner_id, name="Семейный")
+            session.add_all(
+                [
+                    AccountShare(account_id=account_id, user_id=member_id, created_at=LONG_AGO),
+                    AccountShare(account_id=account_id, user_id=kept_id, created_at=LONG_AGO),
+                ]
+            )
+            await session.commit()
+
+            await session.execute(delete(User).where(User.id == member_id))
+            await session.commit()
+
+        async with app_session(app) as reader:
+            remaining = await member_ids(reader, account_id)
+
+    assert remaining == {kept_id}
 
 
 async def test_timestamps_of_created_account_are_aware_utc(app: FastAPI) -> None:

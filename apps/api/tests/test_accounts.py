@@ -16,6 +16,7 @@ from app.models import account as account_model
 from app.models.account import Account
 from tests.accounts import ACCOUNTS_PATH, NOT_FOUND_BODY, account_path, make_account
 from tests.helpers import UTC_OFFSET, app_session
+from tests.sharing import FORBIDDEN_BODY, make_member
 from tests.telegram import (
     REJECTED_REQUESTS,
     bearer_headers,
@@ -475,11 +476,10 @@ async def test_widened_visibility_does_not_open_management_to_foreign_accounts(
     send: AccountRequest,
 ) -> None:
     """Управлять счётом может только владелец; тот, кому счёт лишь виден, — не может.
-    Сейчас видны только свои счета, поэтому условие видимости здесь искусственно расширено
-    до «всё видно» (`visible_to` → `true()`), как это сделает `account-sharing-be`: чужой
-    счёт попадает в список с ролью `member`, но его переименование и удаление всё равно
-    дают 404, и счёт остаётся прежним. (Когда появится совместный доступ, видимый, но не
-    свой счёт получит 403 — ожидание обновится вместе с требованием.)"""
+    Видимость здесь искусственно расширена до «всё видно» (`visible_to` → `true()`), чтобы
+    проверка не зависела от настоящего состава участников: чужой счёт попадает в список
+    с ролью `member`, но его переименование и удаление отвечают участнику 403, и счёт
+    остаётся прежним."""
     monkeypatch.setattr(account_model, "visible_to", lambda user_id: true())
     user_id = await make_user(app)
     other_id = await make_user(app)
@@ -493,10 +493,81 @@ async def test_widened_visibility_does_not_open_management_to_foreign_accounts(
     # Видимость действительно расширена: чужой счёт виден — как счёт участника.
     roles = {item["id"]: item["role"] for item in listing.json()}
     assert roles[str(foreign_id)] == "member"
-    assert response.status_code == 404, method
-    assert response.json() == NOT_FOUND_BODY
+    assert response.status_code == 403, method
+    assert response.json() == FORBIDDEN_BODY, method
+    assert "www-authenticate" not in response.headers
     assert await stored_name(app, foreign_id) == "Чужой"
     assert await stored_owner_id(app, foreign_id) == other_id
+
+
+# --- Общие счета в списке; управление общим счётом ---
+
+
+async def test_list_includes_shared_account_once_with_role_member_in_creation_order(
+    app: FastAPI, client: httpx.AsyncClient
+) -> None:
+    """Сценарии «Общий счёт», «Роль по праву доступа» и «Общий счёт в общем порядке»:
+    общий счёт входит в список ровно один раз с `role` `member`, именем и временем
+    создания счёта; у пользователя с одним своим счётом и одним общим роли `owner` и
+    `member`; общий счёт, созданный раньше своего, предшествует ему независимо от
+    времени присоединения."""
+    user_id = await make_user(app)
+    other_id = await make_user(app)
+    base = datetime.now(UTC) - timedelta(hours=1)
+    shared_id = await make_account(app, owner_id=other_id, name="Семейный", created_at=base)
+    own_id = await make_account(
+        app, owner_id=user_id, name="Мой", created_at=base + timedelta(minutes=30)
+    )
+    # Присоединился к общему счёту позже создания своего — порядок задаёт время счёта.
+    await make_member(
+        app, account_id=shared_id, user_id=user_id, created_at=base + timedelta(minutes=45)
+    )
+
+    response = await client.get(ACCOUNTS_PATH, headers=bearer_headers(token_for(user_id)))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [(item["name"], item["role"]) for item in body] == [
+        ("Семейный", "member"),
+        ("Мой", "owner"),
+    ]
+    shared = body[0]
+    assert set(shared) == RESPONSE_FIELDS
+    assert shared["id"] == str(shared_id)
+    assert created_at_of(shared) == base
+    assert body[1]["id"] == str(own_id)
+
+
+async def test_member_cannot_rename_or_delete_shared_account(
+    app: FastAPI, client: httpx.AsyncClient
+) -> None:
+    """Сценарий «Счёт участника» и «Право управления проверяется после данных запроса и
+    поиска счёта»: `PATCH` и `DELETE` участника дают 403 `{"detail": "Forbidden"}` —
+    но с неверным телом сначала 422; счёт сохраняет имя и остаётся в списках владельца
+    и участника."""
+    owner_id = await make_user(app)
+    member_id = await make_user(app)
+    account_id = await make_account(app, owner_id=owner_id, name="Семейный")
+    await make_member(app, account_id=account_id, user_id=member_id)
+    member = bearer_headers(token_for(member_id))
+    owner = bearer_headers(token_for(owner_id))
+
+    invalid_body = await client.patch(
+        account_path(account_id), json={"name": "   "}, headers=member
+    )
+    responses = [await rename(client, account_id, member), await remove(client, account_id, member)]
+
+    assert invalid_body.status_code == 422
+    for response in responses:
+        assert response.status_code == 403, response.text
+        assert response.json() == FORBIDDEN_BODY
+        assert "www-authenticate" not in response.headers
+    assert await stored_name(app, account_id) == "Семейный"
+    for headers in (owner, member):
+        listing = await client.get(ACCOUNTS_PATH, headers=headers)
+        assert [(item["id"], item["name"]) for item in listing.json()] == [
+            (str(account_id), "Семейный")
+        ]
 
 
 # --- Счета доступны только с действительным токеном; порядок проверок ---
