@@ -240,6 +240,48 @@ describe('README описывает раздел «Счета» веб-клие�
   });
 });
 
+describe('README описывает совместный доступ в веб-клиенте', () => {
+  const readme = readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+
+  /** Подраздел «Совместный доступ в веб-клиенте» — до следующего заголовка того же или более высокого уровня. */
+  const sharingSection = (): string => {
+    const start = readme.search(/^#{2,4} .*Совместный доступ в веб-клиенте\s*$/m);
+    expect(
+      start,
+      'в README нет подраздела о совместном доступе в веб-клиенте',
+    ).toBeGreaterThanOrEqual(0);
+    const level = readme.slice(start).match(/^#+/)![0].length;
+    const rest = readme.slice(readme.indexOf('\n', start) + 1);
+    const next = rest.search(new RegExp(`^#{1,${level}} `, 'm'));
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+
+  it('Раздел о совместном доступе в веб-клиенте', () => {
+    expect(readme.match(/^### Совместный доступ в веб-клиенте\s*$/gm)).toHaveLength(1);
+    const section = sharingSection();
+    // Окно, приглашение по ссылке, присоединение по веб-ссылке и по параметру запуска, настройка и ключ памяти.
+    expect(section).toContain('Участники счёта');
+    expect(section).toContain('Пригласить по ссылке');
+    expect(section).toContain('/join/');
+    expect(section).toContain('startapp=');
+    expect(section).toContain('VITE_TELEGRAM_BOT_USERNAME');
+    expect(section).toContain('budgen.handled_start_param');
+    // Способ проверить в разработке двумя пользователями.
+    expect(section).toMatch(/VITE_DEV_AUTH_ENABLED=true pnpm dev:web/);
+
+    // Подраздел о счетах больше не называет совместный доступ отсутствующим.
+    const accountsStart = readme.search(/^### Счета в веб-клиенте\s*$/m);
+    const accountsSection = readme.slice(accountsStart, readme.indexOf('\n## ', accountsStart));
+    expect(accountsSection).not.toContain('совместный доступ (приглашения и участники)');
+    expect(accountsSection).not.toContain('появятся вместе с совместным доступом');
+
+    // Шаблон настроек содержит переменную с русским пояснением.
+    const example = readFileSync(path.join(webRoot, '.env.example'), 'utf8');
+    expect(example).toContain('VITE_TELEGRAM_BOT_USERNAME=');
+    expect(example).toMatch(/Имя бота Telegram/);
+  });
+});
+
 describe('Корневые скрипты', () => {
   const scripts = readScripts('package.json');
 

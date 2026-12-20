@@ -25,7 +25,7 @@ export const useAccounts = () => useGetAccounts();
  * рядом с обновлением списка: сброс сообщения окна в начале отправки, сообщение об отказе,
  * закрытие окна после успеха.
  */
-interface MutationHooks<Data> {
+export interface MutationHooks<Data> {
   /** Начало каждой отправки, в том числе повтора. */
   onMutate?: () => void;
   onSuccess?: (data: Data) => void;

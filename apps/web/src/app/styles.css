@@ -284,3 +284,120 @@ body {
 .accounts-dialog__button {
   min-height: 44px;
 }
+
+/* Уведомление о присоединении — над содержимым списка, с отступом от него. */
+.accounts-notice {
+  margin-bottom: 12px;
+}
+
+/*
+ * Экран присоединения по ссылке: исходы — antd Result, кнопки столбцом во всю ширину
+ * (как на экранах входа); ожидание — индикатор с текстом и заполнителем той же высоты.
+ */
+.join-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.join-status {
+  overflow-wrap: anywhere;
+}
+
+/*
+ * Окно «Участники счёта «…»»: списки участников и приглашений. Строка — текст слева (имя
+ * или «Создано …» и метка/«Действует до …» под ним) и действие-значок справа (класс
+ * `accounts-row__action`, 44×44 px). Длинные имена переносятся и не выталкивают действие
+ * за край экрана шириной 320 px. Заголовки разделов и видов — обычный текст: единственный
+ * заголовок на странице — заголовок страницы.
+ */
+.sharing-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sharing-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 0;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.sharing-row__text {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sharing-row__name {
+  display: block;
+  color: rgba(0, 0, 0, 0.88);
+  overflow-wrap: anywhere;
+}
+
+.sharing-row__label {
+  display: inline-block;
+  margin-top: 2px;
+  color: rgba(0, 0, 0, 0.65);
+}
+
+.sharing-section {
+  margin-top: 16px;
+}
+
+.sharing-section__title {
+  color: rgba(0, 0, 0, 0.88);
+  font-weight: 600;
+}
+
+.sharing-section__empty {
+  margin: 8px 0 0;
+  color: rgba(0, 0, 0, 0.65);
+}
+
+/* Вид «Ссылка приглашения»: заголовок, предупреждение, ссылка блоком и срок. */
+.sharing-heading {
+  margin: 0 0 8px;
+  color: rgba(0, 0, 0, 0.88);
+  font-weight: 600;
+}
+
+.sharing-warning {
+  margin: 0 0 12px;
+  color: rgba(0, 0, 0, 0.65);
+}
+
+/* Ссылка выделяется целиком одним касанием; длинная переносится на любом символе. */
+.sharing-link {
+  box-sizing: border-box;
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid #d9d9d9;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.sharing-copy-status {
+  margin: 0 0 12px;
+}
+
+/* Кнопки вида списков: во всю ширину, столбцом на узком экране (в ряд — на широком). */
+.sharing-actions {
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 575px) {
+  .sharing-actions {
+    flex-direction: column;
+  }
+}

@@ -17,6 +17,8 @@ interface AccountsListProps {
   onRename: (account: AccountResponse, trigger: HTMLElement) => void;
   /** Действие удаления в строке счёта-владельца: `trigger` — сама кнопка действия. */
   onDelete: (account: AccountResponse, trigger: HTMLElement) => void;
+  /** Действие «Участники счёта «…»» в строках обеих ролей: `trigger` — сама кнопка действия. */
+  onMembers: (account: AccountResponse, trigger: HTMLElement) => void;
 }
 
 /**
@@ -33,7 +35,13 @@ interface AccountsListProps {
  * Ответ 401 ветки не имеет: токен удаляет точка отправки, экран заменяет защита маршрутов.
  * Показанные строки не исчезают на время обновления и не очищаются при его ошибке.
  */
-export function AccountsList({ query, createButton, onRename, onDelete }: AccountsListProps) {
+export function AccountsList({
+  query,
+  createButton,
+  onRename,
+  onDelete,
+  onMembers,
+}: AccountsListProps) {
   // Повтор после ошибки без данных: пока новый запрос в полёте, у результата запроса ошибки
   // уже нет (и данных нет — состояние «загрузка»), поэтому повторяемая ошибка запоминается
   // нажатием «Повторить»: уведомление остаётся с недоступной кнопкой и исчезает только
@@ -106,6 +114,7 @@ export function AccountsList({ query, createButton, onRename, onDelete }: Accoun
               account={account}
               onRename={onRename}
               onDelete={onDelete}
+              onMembers={onMembers}
             />
           ))}
         </ul>

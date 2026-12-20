@@ -126,7 +126,9 @@ describe('Действия управления счётом — только в
 
     await screen.findByText('Семейный');
     const item = row('Семейный');
-    expect(within(item).queryByRole('button')).not.toBeInTheDocument();
+    expect(
+      within(item).queryByRole('button', { name: /^(Переименовать|Удалить) счёт/ }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /счёт «Семейный»/ })).not.toBeInTheDocument();
     // Действия других строк на месте.
     expect(screen.getAllByRole('button', { name: /^Переименовать счёт/ })).toHaveLength(2);

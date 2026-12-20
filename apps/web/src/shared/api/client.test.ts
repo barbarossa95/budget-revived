@@ -1,6 +1,11 @@
 import {
   deleteAccountsByAccountId,
+  deleteAccountsByAccountIdInvitesByInviteId,
+  deleteAccountsByAccountIdMembersByUserId,
   getAccounts,
+  getAccountsByAccountIdInvites,
+  getAccountsByAccountIdMembers,
+  getGetAccountsByAccountIdInvitesQueryKey,
   getGetAccountsQueryKey,
   getGetHealthQueryKey,
   getGetHealthUrl,
@@ -12,16 +17,24 @@ import {
   getPostAuthTelegramUrl,
   patchAccountsByAccountId,
   postAccounts,
+  postAccountsByAccountIdInvites,
   postAuthDev,
   postAuthTelegram,
+  postInvitesJoin,
   useDeleteAccountsByAccountId,
+  useDeleteAccountsByAccountIdInvitesByInviteId,
+  useDeleteAccountsByAccountIdMembersByUserId,
   useGetAccounts,
+  useGetAccountsByAccountIdInvites,
+  useGetAccountsByAccountIdMembers,
   useGetHealth,
   useGetMe,
   usePatchAccountsByAccountId,
   usePostAccounts,
+  usePostAccountsByAccountIdInvites,
   usePostAuthDev,
   usePostAuthTelegram,
+  usePostInvitesJoin,
 } from './generated';
 import type {
   AccountResponse,
@@ -209,5 +222,85 @@ describe('сгенерированный клиент: операции счет
     await deleteAccountsByAccountId(account.id);
     expect(deleteFetch.mock.calls[0]?.[0]).toBe(`/api/accounts/${account.id}`);
     expect(deleteFetch.mock.calls[0]?.[1]?.method).toBe('DELETE');
+  });
+});
+
+describe('сгенерированный клиент: операции совместного доступа', () => {
+  it('хуки — функции; присоединение — POST /api/invites/join с JSON-телом {token}; приглашения и участники — по адресам контракта', async () => {
+    expect(typeof usePostAccountsByAccountIdInvites).toBe('function');
+    expect(typeof useGetAccountsByAccountIdInvites).toBe('function');
+    expect(typeof useDeleteAccountsByAccountIdInvitesByInviteId).toBe('function');
+    expect(typeof useGetAccountsByAccountIdMembers).toBe('function');
+    expect(typeof useDeleteAccountsByAccountIdMembersByUserId).toBe('function');
+    expect(typeof usePostInvitesJoin).toBe('function');
+    expect(getGetAccountsByAccountIdInvitesQueryKey('<id>')).toEqual([
+      '/api/accounts/<id>/invites',
+    ]);
+
+    const account: AccountResponse = {
+      id: 'c8e1d2c3-b4a5-4968-8777-665544332211',
+      name: 'Семейный',
+      role: 'member',
+      created_at: '2026-12-03T10:00:00Z',
+    };
+    const lastCall = (fetchMock: { mock: { calls: unknown[][] } }) => {
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit | undefined];
+      return { url, init };
+    };
+
+    // Присоединение: токен — только телом запроса.
+    const joinFetch = stubFetch().mockResolvedValue(jsonResponse(account, 200));
+    const result = await postInvitesJoin({ token: 't' });
+    const join = lastCall(joinFetch);
+    expect(join.url).toBe('/api/invites/join');
+    expect(join.init?.method).toBe('POST');
+    expect(new Headers(join.init?.headers).get('content-type')).toBe('application/json');
+    expect(join.init?.body).toBe('{"token":"t"}');
+    expect(result.data).toEqual<AccountResponse>(account);
+    expect(result.status).toBe(200);
+
+    // Создание приглашения: POST без тела.
+    const createFetch = stubFetch().mockResolvedValue(
+      jsonResponse(
+        {
+          id: '<invite>',
+          token: 't',
+          created_at: '2026-12-20T10:00:00Z',
+          expires_at: '2026-12-27T10:00:00Z',
+        },
+        201,
+      ),
+    );
+    await postAccountsByAccountIdInvites('<id>');
+    const create = lastCall(createFetch);
+    expect(create.url).toBe('/api/accounts/<id>/invites');
+    expect(create.init?.method).toBe('POST');
+    expect(create.init?.body).toBeUndefined();
+
+    const listFetch = stubFetch().mockResolvedValue(jsonResponse([], 200));
+    await getAccountsByAccountIdInvites('<id>');
+    expect(lastCall(listFetch)).toMatchObject({
+      url: '/api/accounts/<id>/invites',
+      init: { method: 'GET' },
+    });
+
+    const revokeFetch = stubFetch().mockResolvedValue(new Response(null, { status: 204 }));
+    await deleteAccountsByAccountIdInvitesByInviteId('<id>', '<invite>');
+    const revoke = lastCall(revokeFetch);
+    expect(revoke.url).toBe('/api/accounts/<id>/invites/<invite>');
+    expect(revoke.init?.method).toBe('DELETE');
+
+    const membersFetch = stubFetch().mockResolvedValue(jsonResponse([], 200));
+    await getAccountsByAccountIdMembers('<id>');
+    expect(lastCall(membersFetch)).toMatchObject({
+      url: '/api/accounts/<id>/members',
+      init: { method: 'GET' },
+    });
+
+    const removeFetch = stubFetch().mockResolvedValue(new Response(null, { status: 204 }));
+    await deleteAccountsByAccountIdMembersByUserId('<id>', '<user>');
+    const remove = lastCall(removeFetch);
+    expect(remove.url).toBe('/api/accounts/<id>/members/<user>');
+    expect(remove.init?.method).toBe('DELETE');
   });
 });

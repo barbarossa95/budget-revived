@@ -2,6 +2,9 @@
 // на этот файл не действует, а сам пакет SDK заменён заглушкой ниже.
 vi.unmock('./telegramBridge');
 
+/** Параметры запуска в том виде, в каком их возвращает `retrieveLaunchParams` SDK. */
+type LaunchParams = { tgWebAppStartParam?: string; tgWebAppData?: { startParam?: string } };
+
 // Пакет SDK в тесты не грузится: функции моста проверяются по вызовам этой заглушки.
 const sdk = vi.hoisted(() => ({
   isTMA: vi.fn<() => boolean>(),
@@ -9,6 +12,7 @@ const sdk = vi.hoisted(() => ({
   miniApp: { ready: { ifAvailable: vi.fn() } },
   expandViewport: { ifAvailable: vi.fn() },
   retrieveRawInitData: vi.fn<() => string | undefined>(),
+  retrieveLaunchParams: vi.fn<() => LaunchParams>(),
 }));
 
 vi.mock('@telegram-apps/sdk', () => sdk);
@@ -129,5 +133,32 @@ describe('мост Telegram: данные входа', () => {
     });
 
     expect(bridge.getTelegramInitData()).toBeNull();
+  });
+});
+
+describe('мост Telegram: параметр запуска', () => {
+  it('вне Telegram — null без чтения SDK; в Telegram — tgWebAppStartParam, иначе start_param initData; ошибка SDK — null', async () => {
+    const bridge = await loadBridge(false);
+
+    // Вне Telegram параметра нет, и SDK не читается.
+    expect(bridge.getTelegramStartParam()).toBeNull();
+    expect(sdk.retrieveLaunchParams).not.toHaveBeenCalled();
+
+    // В Telegram: параметр прямой ссылки — без изменений.
+    sdk.isTMA.mockReturnValue(true);
+    sdk.retrieveLaunchParams.mockReturnValue({ tgWebAppStartParam: 'invite-token' });
+    expect(bridge.getTelegramStartParam()).toBe('invite-token');
+
+    // Без tgWebAppStartParam — запасной источник: start_param разобранных данных входа.
+    sdk.retrieveLaunchParams.mockReturnValue({ tgWebAppData: { startParam: 'from-init-data' } });
+    expect(bridge.getTelegramStartParam()).toBe('from-init-data');
+    sdk.retrieveLaunchParams.mockReturnValue({});
+    expect(bridge.getTelegramStartParam()).toBeNull();
+
+    // Исключение SDK наружу не выходит.
+    sdk.retrieveLaunchParams.mockImplementation(() => {
+      throw new Error('LaunchParamsRetrieveError');
+    });
+    expect(bridge.getTelegramStartParam()).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import type { ReactElement } from 'react';
+import type { InitialEntry } from 'react-router';
 
 import { AppProviders } from '../app/AppProviders';
 import { queryClientConfig } from '../app/queryClient';
@@ -9,8 +10,8 @@ import type { UserResponse } from '../shared/api/generated/model';
 import { tokenStorage } from '../shared/auth/tokenStorage';
 
 interface RenderAppOptions {
-  /** Адреса истории тестового роутера; последний — открытая страница. */
-  initialEntries?: string[];
+  /** Адреса истории тестового роутера (строка или запись с состоянием маршрута); последний — открытая страница. */
+  initialEntries?: InitialEntry[];
   /** По умолчанию создаётся тестовый `QueryClient` с умолчаниями приложения, но без повторов. */
   queryClient?: QueryClient;
   /**

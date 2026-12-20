@@ -5,10 +5,12 @@ import { afterEach, vi } from 'vitest';
 // каждого теста — обычный браузер без данных входа. Поведение самого моста проверяет только
 // `shared/telegram/telegramBridge.test.ts` (там заглушка снята, а пакет SDK подменён).
 // Тесту, которому нужен Telegram, достаточно переопределить заглушку:
-// `vi.mocked(getTelegramInitData).mockReturnValue(…)`.
+// `vi.mocked(getTelegramInitData).mockReturnValue(…)`; параметр запуска прямой ссылки —
+// `vi.mocked(getTelegramStartParam).mockReturnValue(…)`.
 vi.mock('../shared/telegram/telegramBridge', () => ({
   getTelegramInitData: vi.fn((): string | null => null),
   initTelegramBridge: vi.fn(),
+  getTelegramStartParam: vi.fn((): string | null => null),
 }));
 
 // Движение antd в тестах выключено: в jsdom переходы antd не завершаются (событие

@@ -2,14 +2,18 @@ import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { App as AntdApp, ConfigProvider } from 'antd';
 import ruRU from 'antd/locale/ru_RU';
 import type { ReactNode } from 'react';
-import { BrowserRouter, MemoryRouter } from 'react-router';
+import { BrowserRouter, MemoryRouter, type InitialEntry } from 'react-router';
 
 import { RouteErrorBoundary } from './RouteErrorBoundary';
 import { AuthProvider } from './auth/AuthProvider';
 import { theme } from './theme';
 
-/** Роутер приложения: с адресной строкой браузера (само приложение) или в памяти (тесты). */
-export type AppRouter = { type: 'browser' } | { type: 'memory'; initialEntries?: string[] };
+/**
+ * Роутер приложения: с адресной строкой браузера (само приложение) или в памяти (тесты).
+ * Записи тестового роутера — `InitialEntry` react-router (адрес с необязательным состоянием
+ * маршрута): тест может открыть раздел с состоянием, с которым его открывает переход.
+ */
+export type AppRouter = { type: 'browser' } | { type: 'memory'; initialEntries?: InitialEntry[] };
 
 interface AppProvidersProps {
   queryClient: QueryClient;

@@ -22,3 +22,22 @@ describe('флаг сборки DEV_AUTH_ENABLED', () => {
     expect(DEV_AUTH_ENABLED).toBe(expected);
   });
 });
+
+describe('имя бота Telegram VITE_TELEGRAM_BOT_USERNAME', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('не задано, пусто и пробелы — null; «@budgen_test_bot » — «budgen_test_bot»', async () => {
+    const load = async (value: string | undefined): Promise<string | null> => {
+      vi.stubEnv('VITE_TELEGRAM_BOT_USERNAME', value);
+      vi.resetModules();
+      return (await import('./env')).TELEGRAM_BOT_USERNAME;
+    };
+
+    expect(await load(undefined)).toBeNull();
+    expect(await load('')).toBeNull();
+    expect(await load('   ')).toBeNull();
+    expect(await load('@budgen_test_bot ')).toBe('budgen_test_bot');
+  });
+});

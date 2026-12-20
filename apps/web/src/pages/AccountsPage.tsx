@@ -1,20 +1,26 @@
-import { PlusOutlined } from '@ant-design/icons';
-import { Button } from 'antd';
+import { CheckCircleFilled, PlusOutlined } from '@ant-design/icons';
+import { Alert, Button } from 'antd';
 import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 
 import { PageTitle } from '../app/PageTitle';
+import { ALERT_CLASS_NAMES } from '../app/feedback';
 import type { AccountResponse } from '../shared/api/generated/model';
 import { AccountFormDialog } from './accounts/AccountFormDialog';
 import { AccountsList } from './accounts/AccountsList';
 import { DeleteAccountDialog } from './accounts/DeleteAccountDialog';
 import { ACCOUNTS_TITLE, CREATE_ACTION } from './accounts/messages';
 import { useAccounts } from './accounts/useAccounts';
+import { NOTICE_CLOSE_ACTION, joinedNotice } from './join/messages';
+import { joinedAccountName } from './join/useInviteJoin';
+import { SharingDialog } from './sharing/SharingDialog';
 
 /** Что открыто: окно и элемент, открывший его (`null` — все окна закрыты). */
 type DialogState =
   | { kind: 'create'; trigger: HTMLElement }
   | { kind: 'rename'; account: AccountResponse; trigger: HTMLElement }
-  | { kind: 'delete'; account: AccountResponse; trigger: HTMLElement };
+  | { kind: 'delete'; account: AccountResponse; trigger: HTMLElement }
+  | { kind: 'sharing'; account: AccountResponse; trigger: HTMLElement };
 
 /** Куда вернуть фокус после закрытия окна. */
 interface FocusTarget {
@@ -24,9 +30,10 @@ interface FocusTarget {
 }
 
 /**
- * Раздел «Счета»: заголовок, список счетов пользователя (`GET /api/accounts`), кнопка
- * «Создать счёт», окно формы (создание и переименование) и окно подтверждения удаления.
- * Список — состояние запроса в кэше; раздел не хранит его копий.
+ * Раздел «Счета»: заголовок, уведомление о присоединении, список счетов пользователя
+ * (`GET /api/accounts`), кнопка «Создать счёт», окно формы (создание и переименование),
+ * окно подтверждения удаления и окно «Участники счёта». Список — состояние запроса в кэше;
+ * раздел не хранит его копий.
  *
  * Кнопка создания — один и тот же элемент во всех состояниях (в пустом состоянии — прямо
  * под приглашением), скрыта только во время первой загрузки: так элемент, открывший окно,
@@ -34,14 +41,25 @@ interface FocusTarget {
  */
 export function AccountsPage() {
   const accounts = useAccounts();
+  const location = useLocation();
+  const navigate = useNavigate();
   const createButtonRef = useRef<HTMLButtonElement>(null);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const focusTarget = useRef<FocusTarget | null>(null);
+
+  // Уведомление «Вы присоединились к счёту «…»»: имя приходит состоянием маршрута от экрана
+  // присоединения и один раз запоминается здесь, а запись истории сразу заменяется записью
+  // без состояния — перезагрузка и возврат в раздел не показывают уведомление повторно.
+  const [notice, setNotice] = useState<string | null>(() => joinedAccountName(location.state));
+  useEffect(() => {
+    if (location.state !== null) navigate(location.pathname, { replace: true, state: null });
+  }, [location.state, location.pathname, navigate]);
 
   // Счёт, для которого открыты окна, переживает закрытие: пока окно закрывается анимацией,
   // его содержимое (заголовок, имя счёта) остаётся прежним, а не сменяется на другой режим.
   const [formAccount, setFormAccount] = useState<AccountResponse | null>(null);
   const [deleteAccount, setDeleteAccount] = useState<AccountResponse | null>(null);
+  const [sharingAccount, setSharingAccount] = useState<AccountResponse | null>(null);
 
   // Закрытие окна: запоминается цель возврата фокуса, а сам фокус ставит эффект ниже —
   // после коммита закрытия. Синхронный `.focus()` в обработчике запрещён: в браузере окно
@@ -88,6 +106,25 @@ export function AccountsPage() {
   return (
     <section aria-labelledby="accounts-title">
       <PageTitle id="accounts-title">{ACCOUNTS_TITLE}</PageTitle>
+      {notice !== null && (
+        // Значок antd подписан по-английски для скринридеров — скрыт; штатный крестик
+        // уведомления не используется по той же причине: закрывает текстовая кнопка.
+        // Живая область объявляет уведомление без действия пользователя.
+        <Alert
+          type="success"
+          role="status"
+          showIcon
+          className="accounts-notice"
+          icon={<CheckCircleFilled aria-hidden />}
+          title={joinedNotice(notice)}
+          action={
+            <Button className="accounts-dialog__button" onClick={() => setNotice(null)}>
+              {NOTICE_CLOSE_ACTION}
+            </Button>
+          }
+          classNames={ALERT_CLASS_NAMES}
+        />
+      )}
       <AccountsList
         query={accounts}
         createButton={createButton}
@@ -98,6 +135,10 @@ export function AccountsPage() {
         onDelete={(account, trigger) => {
           setDeleteAccount(account);
           setDialog({ kind: 'delete', account, trigger });
+        }}
+        onMembers={(account, trigger) => {
+          setSharingAccount(account);
+          setDialog({ kind: 'sharing', account, trigger });
         }}
       />
       <AccountFormDialog
@@ -113,6 +154,11 @@ export function AccountsPage() {
         onCancel={() => closeDialog()}
         onDeleted={() => closeDialog(true)}
         onUnavailable={() => closeDialog(true)}
+      />
+      <SharingDialog
+        open={dialog?.kind === 'sharing'}
+        account={sharingAccount}
+        onClose={() => closeDialog()}
       />
     </section>
   );
