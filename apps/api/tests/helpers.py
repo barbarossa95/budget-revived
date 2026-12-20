@@ -6,6 +6,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, closing
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -26,6 +27,9 @@ REPO_DIR = API_DIR.parents[1]
 DATA_DIR = API_DIR / "data"
 BASE_URL = "http://testserver"
 DEFAULT_CORS_ORIGINS = ["http://localhost:5173"]
+# Нулевое смещение — признак осознанной метки UTC в ответах и в базе (`utcoffset()`: не
+# `None` у наивной даты и не смещение локальной зоны).
+UTC_OFFSET = timedelta(0)
 # База по умолчанию — в памяти: тесту, которому нужна файловая база, её адрес выдаёт
 # фикстура `database_url` (или тест передаёт его явно), поэтому `apps/api/data`
 # никогда не затрагивается.

@@ -2,7 +2,7 @@
 
 import asyncio
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 from fastapi import FastAPI
@@ -11,13 +11,12 @@ from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import MAX_NAME_LENGTH, User, fit_name, upsert_user
-from tests.helpers import app_session, running
+from tests.helpers import UTC_OFFSET, app_session, running
 from tests.telegram import unique_telegram_id
 
 # Идентификаторы пользователя Telegram: за пределами 32 бит и на границе 52 значащих бит.
 LARGE_TELEGRAM_IDS = [2**32, 2**52 - 1]
 LONG_AGO = datetime(2000, 1, 1, tzinfo=UTC)
-UTC_OFFSET = timedelta(0)
 
 
 async def count_users(session: AsyncSession, telegram_id: int) -> int:

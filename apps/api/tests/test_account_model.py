@@ -1,15 +1,17 @@
 """Тесты доступа к данным счетов без HTTP: список видимости, переименование и удаление
-только своих счетов, роль, метки времени и каскадное удаление вместе с владельцем."""
+только своих счетов (независимо от того, как широко задана видимость), роль, метки времени
+и каскадное удаление вместе с владельцем."""
 
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models import account as account_model
 from app.models.account import (
     Account,
     delete_owned_account,
@@ -18,11 +20,10 @@ from app.models.account import (
     role_of,
 )
 from app.models.user import User, upsert_user
-from tests.helpers import app_session, running
+from tests.helpers import UTC_OFFSET, app_session, running
 from tests.telegram import unique_telegram_id
 
 LONG_AGO = datetime(2000, 1, 1, tzinfo=UTC)
-UTC_OFFSET = timedelta(0)
 
 
 async def add_user(session: AsyncSession, name: str = "Иван Петров") -> uuid.UUID:
@@ -200,6 +201,44 @@ async def test_delete_removes_only_own_account_and_only_once(app: FastAPI) -> No
 
     assert (foreign, missing, own, repeated) == (0, 0, 1, 0)
     assert remaining == {foreign_id}
+
+
+async def test_write_operators_keep_to_ownership_however_wide_visibility_gets(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Операторы записи фильтруются владением, а не видимостью. Сейчас условия совпадают,
+    и замена одного другим в операторе была бы незаметна; поэтому здесь видимость
+    искусственно расширена до «всё видно» (`visible_to` → `true()`) — так, как это сделает
+    `account-sharing-be`. Чужой счёт попадает в список, но переименование возвращает
+    `None`, удаление — 0, и счёт не меняется (маршрут отвечает на это 404)."""
+    monkeypatch.setattr(account_model, "visible_to", lambda user_id: true())
+    async with running(app), app_session(app) as session:
+        owner_id = await add_user(session)
+        other_id = await add_user(session, "Пётр Иванов")
+        own_id = await add_account(session, owner_id=owner_id, name="Наличные")
+        foreign_id = await add_account(session, owner_id=other_id, name="Чужой")
+
+        async with app_session(app) as reader:
+            # Видимость действительно расширена: чужой счёт виден пользователю.
+            visible = await list_visible_accounts(reader, user_id=owner_id)
+
+        async with app_session(app) as writer:
+            renamed = await rename_owned_account(
+                writer, account_id=foreign_id, user_id=owner_id, name="Чужое имя"
+            )
+            deleted = await delete_owned_account(writer, account_id=foreign_id, user_id=owner_id)
+            await writer.commit()
+
+        async with app_session(app) as reader:
+            name, _, _ = await stored_account(reader, foreign_id)
+            remaining = await existing_accounts(reader, own_id, foreign_id)
+
+    # База у тестов общая: при «всё видно» в списке и счета других тестов.
+    assert {own_id, foreign_id} <= {account.id for account in visible}
+    assert renamed is None
+    assert deleted == 0
+    assert name == "Чужой"
+    assert remaining == {own_id, foreign_id}
 
 
 async def test_write_functions_do_not_commit(app: FastAPI) -> None:

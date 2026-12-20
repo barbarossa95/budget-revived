@@ -9,12 +9,13 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, true, update
 
 from app.core.request_limits import MAX_REQUEST_BODY_BYTES, REQUEST_TOO_LARGE_DETAIL
+from app.models import account as account_model
 from app.models.account import Account
 from tests.accounts import ACCOUNTS_PATH, NOT_FOUND_BODY, account_path, make_account
-from tests.helpers import app_session
+from tests.helpers import UTC_OFFSET, app_session
 from tests.telegram import (
     REJECTED_REQUESTS,
     bearer_headers,
@@ -26,7 +27,6 @@ from tests.telegram import (
 
 # Элемент списка и тело ответа создания и переименования — ровно эти поля.
 RESPONSE_FIELDS = {"id", "name", "role", "created_at"}
-UTC_OFFSET = timedelta(0)
 ME_PATH = "/api/me"
 NEW_NAME = "Новое имя"
 
@@ -442,22 +442,61 @@ async def test_invalid_body_is_rejected_before_account_lookup(
     assert isinstance(validation_errors(response), list)
 
 
+@pytest.mark.parametrize("has_token", [False, True], ids=["without-token", "with-token"])
 @pytest.mark.parametrize("method", ["post", "patch"])
 async def test_body_over_64_kib_gets_413_on_create_and_rename(
-    app: FastAPI, client: httpx.AsyncClient, method: str
+    app: FastAPI, client: httpx.AsyncClient, method: str, has_token: bool
 ) -> None:
     """Тело больше 64 КиБ — 413 в проектной форме (общий лимит тела), и на `POST`, и на
-    `PATCH`."""
+    `PATCH`. Лимит срабатывает раньше проверки токена (порядок проверок: 413 → 401),
+    поэтому без токена ответ тот же — не 401."""
     user_id = await make_user(app)
-    headers = bearer_headers(token_for(user_id))
+    headers = bearer_headers(token_for(user_id)) if has_token else None
     target = ACCOUNTS_PATH if method == "post" else account_path(uuid.uuid4())
     oversized = {"name": "а" * MAX_REQUEST_BODY_BYTES}
 
     response = await getattr(client, method)(target, json=oversized, headers=headers)
 
-    assert response.status_code == 413
+    assert response.status_code == 413, (method, has_token, response.text)
     assert response.json() == {"detail": REQUEST_TOO_LARGE_DETAIL}
+    assert "www-authenticate" not in response.headers
     assert await account_count(app, user_id) == 0
+
+
+# --- Управление счётом зависит от владения, а не от видимости ---
+
+
+@pytest.mark.parametrize(("method", "send"), ACCOUNT_REQUESTS)
+async def test_widened_visibility_does_not_open_management_to_foreign_accounts(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    send: AccountRequest,
+) -> None:
+    """Управлять счётом может только владелец; тот, кому счёт лишь виден, — не может.
+    Сейчас видны только свои счета, поэтому условие видимости здесь искусственно расширено
+    до «всё видно» (`visible_to` → `true()`), как это сделает `account-sharing-be`: чужой
+    счёт попадает в список с ролью `member`, но его переименование и удаление всё равно
+    дают 404, и счёт остаётся прежним. (Когда появится совместный доступ, видимый, но не
+    свой счёт получит 403 — ожидание обновится вместе с требованием.)"""
+    monkeypatch.setattr(account_model, "visible_to", lambda user_id: true())
+    user_id = await make_user(app)
+    other_id = await make_user(app)
+    await make_account(app, owner_id=user_id, name="Свой")
+    foreign_id = await make_account(app, owner_id=other_id, name="Чужой")
+    headers = bearer_headers(token_for(user_id))
+
+    listing = await client.get(ACCOUNTS_PATH, headers=headers)
+    response = await send(client, foreign_id, headers)
+
+    # Видимость действительно расширена: чужой счёт виден — как счёт участника.
+    roles = {item["id"]: item["role"] for item in listing.json()}
+    assert roles[str(foreign_id)] == "member"
+    assert response.status_code == 404, method
+    assert response.json() == NOT_FOUND_BODY
+    assert await stored_name(app, foreign_id) == "Чужой"
+    assert await stored_owner_id(app, foreign_id) == other_id
 
 
 # --- Счета доступны только с действительным токеном; порядок проверок ---
@@ -626,6 +665,7 @@ async def send_name(
 
 
 # Тело → типы ошибок, которые оно обязано вызвать (остальные ошибки того же ответа не сверяются).
+# Символы записаны эскейпами: управляющие и невидимые символы в исходнике не видны.
 INVALID_NAME_BODIES = [
     pytest.param({}, {"missing"}, id="missing"),
     pytest.param({"name": None}, {"string_type"}, id="null"),
@@ -637,6 +677,18 @@ INVALID_NAME_BODIES = [
     pytest.param({"name": "\u00a0\u00a0"}, {"string_too_short"}, id="non-breaking-spaces"),
     pytest.param({"name": "а" * 101}, {"string_too_long"}, id="101-characters"),
     pytest.param({"name": " " + "а" * 101 + " "}, {"string_too_long"}, id="101-with-spaces"),
+    # Управляющие символы (категория Unicode `Cc`) — в том числе внутри видимого имени:
+    # U+0000, разделители информации U+001C–U+001F, табуляция, NEL U+0085.
+    pytest.param({"name": "\x00"}, {"value_error"}, id="null-character"),
+    pytest.param({"name": "Кар\x00та"}, {"value_error"}, id="null-character-inside-name"),
+    pytest.param({"name": "\x1c\x1d"}, {"value_error"}, id="information-separators"),
+    pytest.param({"name": "На\tличные"}, {"value_error"}, id="tab-inside-name"),
+    pytest.param({"name": "На\x85личные"}, {"value_error"}, id="nel-inside-name"),
+    # Ни одного видимого символа: только невидимые символы формата (Cf) и пробелы.
+    pytest.param({"name": "\ufeff"}, {"value_error"}, id="byte-order-mark"),
+    pytest.param({"name": "\u202e\u202e"}, {"value_error"}, id="bidi-overrides"),
+    pytest.param({"name": "\u200b"}, {"value_error"}, id="zero-width-space"),
+    pytest.param({"name": "\u200b \u200b"}, {"value_error"}, id="invisible-around-space"),
 ]
 
 # Тела байтами — с явным заголовком `Content-Type: application/json` (httpx для `content=`
@@ -658,8 +710,8 @@ async def test_invalid_name_is_rejected_and_changes_nothing(
     expected_types: set[str],
 ) -> None:
     """Сценарии «Имя отсутствует или не строка», «Имя пусто или состоит из пробелов»,
-    «Имя слишком длинное»: 422 со стандартным списком ошибок; счёт не создан, прежнее имя
-    счёта не изменилось."""
+    «Имя слишком длинное», «Управляющие и невидимые символы»: 422 со стандартным списком
+    ошибок; счёт не создан, прежнее имя счёта не изменилось."""
     user_id = await make_user(app)
     account_id = await make_account(app, owner_id=user_id, name="Наличные")
     headers = bearer_headers(token_for(user_id))
@@ -667,8 +719,10 @@ async def test_invalid_name_is_rejected_and_changes_nothing(
     response = await send_name(client, method, account_id, headers=headers, json_body=body)
 
     assert response.status_code == 422, (method, response.text)
-    types = {error["type"] for error in validation_errors(response)}
-    assert expected_types <= types, (method, types)
+    errors = validation_errors(response)
+    assert expected_types <= {error["type"] for error in errors}, (method, errors)
+    # Отклонение имени — ошибка поля `name` тела, а не другого расположения.
+    assert all(error["loc"] == ["body", "name"] for error in errors), (method, errors)
     assert await account_count(app, user_id) == 1
     assert await stored_name(app, account_id) == "Наличные"
 
@@ -725,6 +779,83 @@ async def test_name_of_exactly_100_code_points_is_accepted(
     assert response.status_code == (201 if method == "post" else 200), response.text
     assert response.json()["name"] == stored
     assert await stored_name(app, uuid.UUID(response.json()["id"])) == stored
+
+
+# Невидимые символы формата внутри видимого имени допустимы: U+200B — по решению
+# дизайна (пробелом не считается, имя из одних таких символов отвергается), U+200D и
+# U+FE0F — части emoji-последовательностей, без которых emoji распадаются на части.
+ACCEPTED_NAMES_WITH_INVISIBLE_CHARACTERS = [
+    pytest.param("Кар\u200bта", id="zero-width-space-inside-name"),
+    pytest.param("👨\u200d👩\u200d👧 Общий", id="emoji-joined-by-zero-width-joiner"),
+    pytest.param("❤\ufe0f Копилка", id="emoji-with-variation-selector"),
+]
+
+
+@pytest.mark.parametrize("method", NAME_METHODS)
+@pytest.mark.parametrize("name", ACCEPTED_NAMES_WITH_INVISIBLE_CHARACTERS)
+async def test_invisible_characters_inside_a_visible_name_are_accepted(
+    app: FastAPI, client: httpx.AsyncClient, method: str, name: str
+) -> None:
+    """Правило имени отвергает только управляющие символы и имена без единого видимого
+    символа; невидимый символ рядом с видимыми — не повод для отказа (201 для `POST`,
+    200 для `PATCH`, имя сохраняется как есть)."""
+    user_id = await make_user(app)
+    account_id = await make_account(app, owner_id=user_id, name="Наличные")
+    headers = bearer_headers(token_for(user_id))
+
+    response = await send_name(
+        client, method, account_id, headers=headers, json_body={"name": name}
+    )
+
+    assert response.status_code == (201 if method == "post" else 200), response.text
+    assert response.json()["name"] == name
+    assert await stored_name(app, uuid.UUID(response.json()["id"])) == name
+
+
+# --- Посторонние поля тела ---
+
+
+@pytest.mark.parametrize("method", NAME_METHODS)
+async def test_fields_other_than_name_in_the_body_are_ignored(
+    app: FastAPI, client: httpx.AsyncClient, method: str
+) -> None:
+    """Схема тела принимает только имя, а посторонние поля отбрасывает (`extra="ignore"`
+    заявлено явно): чужой `owner_id`, роль `member`, свой `id` и `created_at` в теле не
+    меняют ничего — владелец в базе пользователь из токена, роль `owner`, `id` и метку
+    создания назначает сервер (201 для `POST`, 200 для `PATCH`)."""
+    user_id = await make_user(app)
+    other_id = await make_user(app)
+    created_at = datetime.now(UTC) - timedelta(minutes=5)
+    account_id = await make_account(app, owner_id=user_id, name="Наличные", created_at=created_at)
+    headers = bearer_headers(token_for(user_id))
+    forged = {
+        "name": NEW_NAME,
+        "owner_id": str(other_id),
+        "role": "member",
+        "id": str(uuid.uuid4()),
+        "created_at": "2000-01-01T00:00:00Z",
+    }
+    assert uuid.UUID(forged["id"]) != account_id
+
+    response = await send_name(client, method, account_id, headers=headers, json_body=forged)
+
+    assert response.status_code == (201 if method == "post" else 200), (method, response.text)
+    body = response.json()
+    assert set(body) == RESPONSE_FIELDS
+    assert body["name"] == NEW_NAME
+    assert body["role"] == "owner"
+    # Идентификатор и метку создания назначает сервер: значения из тела не использованы.
+    assert body["id"] != forged["id"]
+    assert body["created_at"] != forged["created_at"]
+    assert await stored_owner_id(app, uuid.UUID(body["id"])) == user_id
+    assert await stored_name(app, uuid.UUID(body["id"])) == NEW_NAME
+    if method == "post":
+        assert uuid.UUID(body["id"]) != account_id
+        assert await account_count(app, user_id) == 2
+    else:
+        assert body["id"] == str(account_id)
+        assert created_at_of(body) == created_at
+        assert await account_count(app, user_id) == 1
 
 
 # --- Порядок списка счетов; количество счетов; метка изменения ---

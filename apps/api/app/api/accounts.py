@@ -5,7 +5,6 @@
 условия по `owner_id`, ни литерала роли: владение решают `owned_by`/`visible_to`, роль —
 `role_of`. Порядок маршрутов задаёт порядок операций в контракте."""
 
-import uuid
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
@@ -51,11 +50,11 @@ def account_not_found() -> HTTPException:
 
 def account_response(
     *,
-    account_id: uuid.UUID,
+    account_id: UUID,
     name: str,
-    owner_id: uuid.UUID,
+    owner_id: UUID,
     created_at: datetime,
-    user_id: uuid.UUID,
+    user_id: UUID,
 ) -> AccountResponse:
     """Счёт в теле ответа: роль вычисляется `role_of` относительно пользователя запроса.
 
