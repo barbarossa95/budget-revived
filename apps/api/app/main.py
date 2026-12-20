@@ -21,6 +21,8 @@ from app.core.request_limits import BodySizeLimitMiddleware
 
 APP_TITLE = "Budgen Revived API"
 APP_LOGGER_NAME = "app"
+# Драйвер базы данных: его журнал ограничивается предупреждениями (см. `_configure_logging`).
+SQLITE_DRIVER_LOGGER_NAME = "aiosqlite"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 INTERNAL_SERVER_ERROR_DETAIL = "Internal Server Error"
 # U+FFFD: символ, которым заменяется то, что не кодируется в UTF-8.
@@ -28,7 +30,7 @@ UNENCODABLE_CHARACTER_REPLACEMENT = "\ufffd"
 
 
 def _configure_logging(level: str) -> None:
-    """Настраивает логгер приложения.
+    """Настраивает логгер приложения и ограничивает журнал драйвера базы данных.
 
     Настройка выполняется при сборке приложения, а не в точке входа, чтобы
     действовать и в рабочих процессах uvicorn, которые импортируют `app.main`.
@@ -39,6 +41,13 @@ def _configure_logging(level: str) -> None:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter(LOG_FORMAT))
         app_logger.addHandler(handler)
+    # `aiosqlite` на уровне DEBUG пишет каждый выполняемый оператор вместе с параметрами
+    # (`executing functools.partial(cursor.execute, sql, parameters)`) — в обход
+    # `hide_parameters` движка (`app/core/db.py`): в параметрах оказываются хеш токена
+    # приглашения, имена пользователей и идентификаторы Telegram. Уровень драйвера задан
+    # явно, поэтому записи не появляются ни при `LOG_LEVEL=DEBUG`, ни при DEBUG
+    # корневого журнала.
+    logging.getLogger(SQLITE_DRIVER_LOGGER_NAME).setLevel(logging.WARNING)
 
 
 logger = logging.getLogger(__name__)

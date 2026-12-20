@@ -7,7 +7,6 @@
 `get_visible_account` и `require_owner` из `app/api/deps.py`. Порядок маршрутов задаёт
 порядок операций в контракте."""
 
-from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -25,37 +24,21 @@ from app.api.deps import (
     require_owner,
 )
 from app.core.db import get_session
+from app.core.json_body import StrictJSONRoute
 from app.models.account import (
     Account,
     delete_owned_account,
     list_visible_accounts,
     rename_owned_account,
-    role_of,
 )
-from app.schemas.accounts import AccountListResponse, AccountNameRequest, AccountResponse
+from app.schemas.accounts import (
+    AccountListResponse,
+    AccountNameRequest,
+    AccountResponse,
+    account_response,
+)
 
-router = APIRouter()
-
-
-def account_response(
-    *,
-    account_id: UUID,
-    name: str,
-    owner_id: UUID,
-    created_at: datetime,
-    user_id: UUID,
-) -> AccountResponse:
-    """Счёт в теле ответа: роль вычисляется `role_of` относительно пользователя запроса.
-
-    Строится из известных значений — объекту таблицы соответствовать не обязана: ответ
-    переименования собирается из `RETURNING` без повторного чтения.
-    """
-    return AccountResponse(
-        id=account_id,
-        name=name,
-        role=role_of(owner_id, user_id),
-        created_at=created_at,
-    )
+router = APIRouter(route_class=StrictJSONRoute)
 
 
 @router.get(

@@ -12,7 +12,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator
 
-from app.models.account import MAX_ACCOUNT_NAME_LENGTH, AccountRole
+from app.models.account import MAX_ACCOUNT_NAME_LENGTH, AccountRole, role_of
 
 
 def _is_control(character: str) -> bool:
@@ -79,3 +79,26 @@ class AccountResponse(BaseModel):
 
 class AccountListResponse(RootModel[list[AccountResponse]]):
     """Счета, доступные пользователю, в порядке создания."""
+
+
+def account_response(
+    *,
+    account_id: UUID,
+    name: str,
+    owner_id: UUID,
+    created_at: datetime,
+    user_id: UUID,
+) -> AccountResponse:
+    """Счёт в теле ответа: роль вычисляется `role_of` относительно пользователя запроса.
+
+    Строится из известных значений — объекту таблицы соответствовать не обязана: ответ
+    переименования собирается из `RETURNING` без повторного чтения. Живёт рядом со схемой
+    ответа, а не в маршрутах счетов: её собирают маршруты счетов и совместного доступа
+    (и следующие вложенные маршруты), а маршрутизаторы друг из друга не импортируются.
+    """
+    return AccountResponse(
+        id=account_id,
+        name=name,
+        role=role_of(owner_id, user_id),
+        created_at=created_at,
+    )

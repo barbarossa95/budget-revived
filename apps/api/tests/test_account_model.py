@@ -15,7 +15,6 @@ from app.models import account as account_model
 from app.models.account import (
     Account,
     AccountShare,
-    add_account_member,
     delete_owned_account,
     find_visible_account,
     is_owned_by,
@@ -24,6 +23,12 @@ from app.models.account import (
     remove_account_member,
     rename_owned_account,
     role_of,
+)
+from app.models.account_invite import (
+    AccountInvite,
+    add_account_member,
+    generate_invite_token,
+    hash_invite_token,
 )
 from app.models.user import User, upsert_user
 from tests.helpers import UTC_OFFSET, app_session, running
@@ -363,10 +368,10 @@ async def test_members_are_listed_owner_first_then_by_join_time(app: FastAPI) ->
 
 
 async def test_add_and_remove_member(app: FastAPI) -> None:
-    """Присоединение идемпотентно одним оператором: первый вызов — `True`, повторный —
-    `False`, строка одна и время присоединения прежнее; удаление — 1 для участника,
-    0 для постороннего и повторно. Ни одна из функций не фиксирует сессию: закрытая
-    без `commit()`, она не оставляет изменений."""
+    """Присоединение по действующему приглашению идемпотентно одним оператором: первый
+    вызов — `True`, повторный — `False`, строка одна и время присоединения прежнее;
+    удаление — 1 для участника, 0 для постороннего и повторно. Ни одна из функций не
+    фиксирует сессию: закрытая без `commit()`, она не оставляет изменений."""
     first_joined = datetime(2026, 5, 1, tzinfo=UTC)
     async with running(app):
         async with app_session(app) as session:
@@ -374,22 +379,32 @@ async def test_add_and_remove_member(app: FastAPI) -> None:
             member_id = await add_user(session, "Пётр Иванов")
             outsider_id = await add_user(session, "Сидор Сидоров")
             account_id = await add_account(session, owner_id=owner_id, name="Семейный")
+            # Запись участника вставляется только по действующему приглашению счёта.
+            invite = AccountInvite(
+                account_id=account_id,
+                created_by=owner_id,
+                token_hash=hash_invite_token(generate_invite_token()),
+                created_at=first_joined - timedelta(days=1),
+                expires_at=first_joined + timedelta(days=7),
+            )
+            session.add(invite)
+            await session.commit()
 
         async with app_session(app) as writer:
             await add_account_member(
-                writer, account_id=account_id, user_id=member_id, now=first_joined
+                writer, invite_id=invite.id, user_id=member_id, now=first_joined
             )
         async with app_session(app) as reader:
             assert await share_joined_at(reader, account_id, member_id) is None
 
         async with app_session(app) as writer:
             added = await add_account_member(
-                writer, account_id=account_id, user_id=member_id, now=first_joined
+                writer, invite_id=invite.id, user_id=member_id, now=first_joined
             )
             await writer.commit()
             repeated = await add_account_member(
                 writer,
-                account_id=account_id,
+                invite_id=invite.id,
                 user_id=member_id,
                 now=first_joined + timedelta(days=1),
             )

@@ -97,8 +97,11 @@ class Database:
             # Не прерываем запуск: недоступность базы будет видна в GET /api/health.
             logger.exception("Не удалось создать каталог для файла базы данных")
         # `hide_parameters`: значения параметров SQL (имя пользователя, идентификатор
-        # Telegram) не попадают ни в сообщение ошибки SQLAlchemy, ни в журнал — ни через
-        # обработчик необработанных исключений, ни через трейсбек сервера.
+        # Telegram, хеш токена приглашения) не попадают ни в сообщение ошибки SQLAlchemy,
+        # ни в журнал — ни через обработчик необработанных исключений, ни через трейсбек
+        # сервера. Журнал самого драйвера (`aiosqlite` пишет операторы с параметрами на
+        # уровне DEBUG) ограничен предупреждениями при сборке приложения (`_configure_logging`
+        # в `app/main.py`).
         self.engine = create_async_engine(database_url, hide_parameters=True)
         _enable_sqlite_pragmas(self.engine)
         self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False)

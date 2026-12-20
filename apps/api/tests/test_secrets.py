@@ -7,19 +7,25 @@ from collections.abc import Callable
 
 import httpx
 import pytest
+from fastapi import FastAPI
 
 from app.core.config import DEV_JWT_SECRET, Settings
 from app.core.request_limits import MAX_REQUEST_BODY_BYTES
 from app.main import create_app
+from app.models.account_invite import hash_invite_token
+from tests.accounts import make_account
 from tests.helpers import TEST_BOT_TOKEN, TEST_JWT_SECRET, rendered_log, running
+from tests.sharing import JOIN_PATH, make_invite
 from tests.telegram import (
     bearer_headers,
     field_values,
     make_init_data,
     make_token,
+    make_user,
     now,
     tamper_hash,
     tamper_signature,
+    token_for,
     unique_telegram_id,
 )
 
@@ -110,6 +116,39 @@ async def test_failed_and_successful_attempts_leak_nothing_to_logs_or_responses(
     for value in (TEST_BOT_TOKEN, TEST_JWT_SECRET, DEV_JWT_SECRET, *sent.values(), *hashes):
         assert value not in login.text
     assert token in login.text
+
+
+async def test_sqlite_driver_debug_log_does_not_carry_query_parameters(
+    app: FastAPI, client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Драйвер `aiosqlite` пишет каждый выполняемый оператор вместе с параметрами на уровне
+    DEBUG — в обход `hide_parameters` движка: в параметрах оказываются хеш токена
+    приглашения, имена пользователей и идентификаторы Telegram. Даже при корневом журнале
+    на уровне DEBUG записей драйвера нет, и ни одно из этих значений не попадает в
+    журнал."""
+    telegram_id = unique_telegram_id()
+    owner_id, member_id = await make_user(app), await make_user(app)
+    account_id = await make_account(app, owner_id=owner_id)
+    _, token_value = await make_invite(app, account_id=account_id, created_by=owner_id)
+
+    with caplog.at_level(logging.DEBUG):  # корневой журнал — на DEBUG, как при basicConfig
+        login = await client.post(
+            TELEGRAM_PATH,
+            json={
+                "init_data": make_init_data(
+                    telegram_id=telegram_id, first_name="Логгер", auth_date=now()
+                )
+            },
+        )
+        joined = await client.post(
+            JOIN_PATH, json={"token": token_value}, headers=bearer_headers(token_for(member_id))
+        )
+
+    assert (login.status_code, joined.status_code) == (200, 200), (login.text, joined.text)
+    assert [record.name for record in caplog.records if record.name.startswith("aiosqlite")] == []
+    log = rendered_log(caplog)
+    for value in (str(telegram_id), "Логгер", token_value, hash_invite_token(token_value)):
+        assert value not in log
 
 
 @pytest.mark.parametrize(

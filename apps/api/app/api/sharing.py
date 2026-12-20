@@ -15,7 +15,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.accounts import account_response
 from app.api.deps import (
     ACCOUNT_NOT_FOUND_RESPONSE,
     NOT_FOUND_DETAIL,
@@ -29,15 +28,16 @@ from app.api.deps import (
 )
 from app.core.config import Settings
 from app.core.db import get_session
+from app.core.json_body import StrictJSONRoute
 from app.models.account import (
     Account,
-    add_account_member,
     is_owned_by,
     list_account_members,
     remove_account_member,
 )
 from app.models.account_invite import (
     MAX_ACTIVE_INVITES_PER_ACCOUNT,
+    add_account_member,
     count_active_invites,
     create_account_invite,
     find_active_invite,
@@ -48,7 +48,7 @@ from app.models.account_invite import (
     revoke_active_invites,
 )
 from app.models.base import utc_now
-from app.schemas.accounts import AccountResponse
+from app.schemas.accounts import AccountResponse, account_response
 from app.schemas.auth import ErrorResponse
 from app.schemas.sharing import (
     InviteCreatedResponse,
@@ -59,11 +59,23 @@ from app.schemas.sharing import (
     MemberResponse,
 )
 
-router = APIRouter()
+router = APIRouter(route_class=StrictJSONRoute)
 
 TOO_MANY_INVITES_DETAIL = "Слишком много активных приглашений"
+# Предел — из константы правила продукта, а не литералом в тексте.
 TOO_MANY_INVITES_DESCRIPTION = (
-    "Активных приглашений счёта уже 20: отзовите одно из них или дождитесь истечения срока"
+    f"Активных приглашений счёта уже {MAX_ACTIVE_INVITES_PER_ACCOUNT}: "
+    "отзовите одно из них или дождитесь истечения срока"
+)
+# Описание операции создания — для автора клиента; задано параметром `description`
+# маршрута (а не docstring), потому что число предела подставляется из константы.
+POST_INVITE_DESCRIPTION = (
+    "Создаёт приглашение к счёту, которым владеет пользователь. Тела запроса нет.\n\n"
+    "Токен показывается только в этом ответе и повторно недоступен: в базе хранится его\n"
+    "хеш. Ссылку составляет клиент — `<origin>/join/<token>` или\n"
+    "`https://t.me/<bot_username>/app?startapp=<token>`. Приглашение действует\n"
+    "`INVITE_EXPIRES_SECONDS` секунд и принимается любым числом пользователей до отзыва.\n"
+    f"Когда активных приглашений счёта уже {MAX_ACTIVE_INVITES_PER_ACCOUNT}, ответ — 409."
 )
 OWN_ACCOUNT_DETAIL = "Вы владелец этого счёта"
 OWN_ACCOUNT_DESCRIPTION = "Отправитель запроса — владелец счёта"
@@ -112,6 +124,7 @@ VALIDATION_OR_OWNER_REMOVAL_RESPONSE: dict[int | str, dict[str, object]] = {
 @router.post(
     "/accounts/{account_id}/invites",
     summary="Создание приглашения",
+    description=POST_INVITE_DESCRIPTION,
     status_code=201,
     response_model=InviteCreatedResponse,
     responses={
@@ -130,14 +143,8 @@ async def post_invite(
     session: Annotated[AsyncSession, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> InviteCreatedResponse:
-    """Создаёт приглашение к счёту, которым владеет пользователь. Тела запроса нет.
-
-    Токен показывается только в этом ответе и повторно недоступен: в базе хранится его
-    хеш. Ссылку составляет клиент — `<origin>/join/<token>` или
-    `https://t.me/<bot_username>/app?startapp=<token>`. Приглашение действует
-    `INVITE_EXPIRES_SECONDS` секунд и принимается любым числом пользователей до отзыва.
-    Когда активных приглашений счёта уже 20, ответ — 409.
-    """
+    """Создаёт приглашение к счёту владельца (тела запроса нет); описание операции для
+    автора клиента — `POST_INVITE_DESCRIPTION`."""
     account = await get_visible_account(session, account_id=account_id, user_id=user.id)
     require_owner(account, user_id=user.id)
     now = utc_now()
@@ -318,7 +325,8 @@ async def post_join(
     отозванный или истёкший токен — 404.
     """
     now = utc_now()
-    invite = await find_active_invite(session, token_hash=hash_invite_token(payload.token), now=now)
+    token_hash = hash_invite_token(payload.token)
+    invite = await find_active_invite(session, token_hash=token_hash, now=now)
     if invite is None:
         # Неизвестный, отозванный и истёкший токен — один и тот же ответ и тот же путь.
         raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_FOUND_DETAIL)
@@ -328,7 +336,15 @@ async def post_join(
         raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_FOUND_DETAIL)
     if is_owned_by(account, user.id):
         raise HTTPException(status.HTTP_409_CONFLICT, OWN_ACCOUNT_DETAIL)
-    await add_account_member(session, account_id=account.id, user_id=user.id, now=now)
+    # Запись участника условна: приглашение должно быть активно в момент записи. Чтение
+    # выше транзакцию не открывает, поэтому без этого условия присоединение, прочитавшее
+    # приглашение до удаления участника, вставляло бы запись уже после него — и возвращало
+    # бы пользователя в счёт.
+    inserted = await add_account_member(session, invite_id=invite.id, user_id=user.id, now=now)
+    if not inserted and await find_active_invite(session, token_hash=token_hash, now=now) is None:
+        # Приглашение отозвано (или истекло) между чтением и записью — как правило, это
+        # удаление пользователя владельцем. Запись не вставлена: то же 404, что и выше.
+        raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_FOUND_DETAIL)
     await session.commit()
     return account_response(
         account_id=account.id,

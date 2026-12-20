@@ -6,7 +6,6 @@ from collections.abc import Callable, Coroutine
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.routing import APIRoute
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import Match
@@ -22,6 +21,7 @@ from app.api.deps import (
 )
 from app.core.config import Settings
 from app.core.db import get_session
+from app.core.json_body import StrictJSONRoute
 from app.core.security import (
     FALLBACK_NAME,
     InvalidInitDataError,
@@ -56,7 +56,7 @@ NOT_FOUND_RESPONSE: dict[int | str, dict[str, object]] = {
     }
 }
 
-router = APIRouter()
+router = APIRouter(route_class=StrictJSONRoute)
 
 
 class UserWriteError(Exception):
@@ -152,13 +152,14 @@ def dev_stub_enabled(settings: Settings) -> bool:
     return settings.app_env == "dev" and settings.dev_auth_enabled
 
 
-class DevStubRoute(APIRoute):
+class DevStubRoute(StrictJSONRoute):
     """Маршрут заглушки входа: пока она выключена, ведёт себя как несуществующий.
 
     Зависимость-«ворота» не годится: FastAPI разбирает тело раньше зависимостей и на
     тело, не являющееся JSON, отвечал бы 422 — выключенная заглушка отличалась бы от
     несуществующего маршрута. Маршрут регистрируется всегда, поэтому контракт не зависит
     от настроек; заглушка включена только при `APP_ENV=dev` и `DEV_AUTH_ENABLED=true`.
+    Тело включённой заглушки разбирается строго, как у всех маршрутов (`StrictJSONRoute`).
 
     Выключенная заглушка не совпадает с запросом даже частично (`matches`): при частичном
     совпадении (путь есть, метод чужой) Starlette отвечает 405 с заголовком `Allow`, и по

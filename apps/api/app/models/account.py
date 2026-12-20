@@ -18,7 +18,6 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -66,9 +65,10 @@ class AccountShare(Base):
 
     Составной первичный ключ `(account_id, user_id)` (`pk_account_shares`): участник
     входит в счёт ровно один раз — на нём работает идемпотентная вставка при
-    присоединении (`add_account_member`). `created_at` — момент присоединения.
-    Оба внешних ключа с каскадом: удаление счёта снимает его доступы, удаление
-    пользователя — его записи доступа.
+    присоединении (`add_account_member` в `app/models/account_invite.py`: вставка
+    условна — приглашение должно быть активно в момент записи). `created_at` — момент
+    присоединения. Оба внешних ключа с каскадом: удаление счёта снимает его доступы,
+    удаление пользователя — его записи доступа.
     """
 
     __tablename__ = "account_shares"
@@ -228,26 +228,6 @@ async def list_account_members(
         for user_id, name, joined_at in shares
     )
     return members
-
-
-async def add_account_member(
-    session: AsyncSession, *, account_id: uuid.UUID, user_id: uuid.UUID, now: datetime
-) -> bool:
-    """Делает пользователя участником счёта; `True` — запись добавлена, `False` — он уже
-    участник.
-
-    Один оператор SQLite `INSERT … ON CONFLICT DO NOTHING` по составному первичному
-    ключу: при конкурентных присоединениях ошибок уникальности не бывает, а существовавшая
-    запись не трогается — `created_at` (время присоединения) участника не меняется.
-    Сессию не фиксирует — это делает маршрут.
-    """
-    statement = (
-        sqlite_insert(AccountShare)
-        .values(account_id=account_id, user_id=user_id, created_at=now)
-        .on_conflict_do_nothing(index_elements=[AccountShare.account_id, AccountShare.user_id])
-    )
-    inserted = cast("CursorResult[Any]", await session.execute(statement))
-    return inserted.rowcount == 1
 
 
 async def remove_account_member(

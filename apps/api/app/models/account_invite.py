@@ -1,5 +1,6 @@
 """Приглашение к счёту: модель таблицы `account_invites`, функции токена приглашения
-(генерация и хеш) и доступ к данным (подсчёт, создание, список, отзыв, поиск по токену)."""
+(генерация и хеш), доступ к данным (подсчёт, создание, список, отзыв, поиск по токену)
+и присоединение по приглашению — запись участника счёта."""
 
 import hashlib
 import secrets
@@ -8,11 +9,13 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, ForeignKey, String, Uuid, func, select, update
+from sqlalchemy import ColumnElement, ForeignKey, String, Uuid, func, literal, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.models.account import AccountShare
 from app.models.base import Base, UTCDateTime, utc_now
 
 # Число случайных байтов токена: 256 бит энтропии. `secrets.token_urlsafe` кодирует их
@@ -71,8 +74,8 @@ def hash_invite_token(token: str) -> str:
 
 
 def _active_conditions(now: datetime) -> list[ColumnElement[bool]]:
-    """Условие «приглашение активно» — одно для подсчёта, списка, отзыва и поиска по токену:
-    не отозвано и срок не истёк."""
+    """Условие «приглашение активно» — одно для подсчёта, списка, отзыва, поиска по токену
+    и вставки участника: не отозвано и срок не истёк."""
     return [AccountInvite.revoked_at.is_(None), AccountInvite.expires_at > now]
 
 
@@ -180,3 +183,36 @@ async def find_active_invite(
         AccountInvite.token_hash == token_hash, *_active_conditions(now)
     )
     return (await session.execute(statement)).scalar_one_or_none()
+
+
+async def add_account_member(
+    session: AsyncSession, *, invite_id: uuid.UUID, user_id: uuid.UUID, now: datetime
+) -> bool:
+    """Делает пользователя участником счёта приглашения, пока приглашение активно;
+    `True` — запись добавлена, `False` — пользователь уже участник либо приглашение
+    больше не действует.
+
+    Один оператор `INSERT INTO account_shares … SELECT … WHERE <приглашение активно>
+    ON CONFLICT DO NOTHING`. Вставка условна и условие проверяется в момент записи:
+    удаление участника отзывает приглашения счёта в той же фиксации, и присоединение,
+    прочитавшее приглашение до этой фиксации, не возвращает пользователя в счёт —
+    оператор не находит действующего приглашения. Чтение приглашения и запись не
+    разделены окном: чтение до фиксации удаления, запись после — исход тот же, что
+    у присоединения после удаления. По составному первичному ключу ошибок уникальности
+    не бывает, существовавшая запись не трогается — `created_at` участника не меняется.
+    `False` неоднозначен (конфликт или отозванное приглашение): вызывающий маршрут
+    различает исходы повторным поиском приглашения. Сессию не фиксирует — это делает
+    маршрут.
+    """
+    statement = (
+        sqlite_insert(AccountShare)
+        .from_select(
+            ["account_id", "user_id", "created_at"],
+            select(
+                AccountInvite.account_id, literal(user_id, Uuid), literal(now, UTCDateTime)
+            ).where(AccountInvite.id == invite_id, *_active_conditions(now)),
+        )
+        .on_conflict_do_nothing(index_elements=[AccountShare.account_id, AccountShare.user_id])
+    )
+    inserted = cast("CursorResult[Any]", await session.execute(statement))
+    return inserted.rowcount == 1

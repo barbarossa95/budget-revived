@@ -21,6 +21,7 @@ from app.models.account import AccountShare
 from app.models.account_invite import (
     MAX_ACTIVE_INVITES_PER_ACCOUNT,
     AccountInvite,
+    find_active_invite,
     generate_invite_token,
     hash_invite_token,
 )
@@ -695,6 +696,45 @@ async def test_refused_member_removal_leaves_members_and_invites_untouched(
     assert removed.status_code == 204, removed.text
     assert repeated.status_code == 404
     assert repeated.json() == NOT_FOUND_BODY
+
+
+async def test_join_that_read_the_invite_before_removal_does_not_restore_membership(
+    app: FastAPI, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Гонка удаления участника с присоединением (риск в design.md): присоединение читает
+    приглашение, затем владелец удаляет пользователя (204, приглашения счёта отозваны), и
+    только после этого присоединение доходит до записи. Удаление не обогнано: ответ —
+    404, пользователь не участник, счёта нет в его списке, приглашение отозвано."""
+    owner_id, member_id = await make_user(app), await make_user(app)
+    account_id = await make_account(app, owner_id=owner_id, name="Семейный")
+    _, token_value = await make_invite(app, account_id=account_id, created_by=owner_id)
+    owner = bearer_headers(token_for(owner_id))
+    member = bearer_headers(token_for(member_id))
+    assert (await join(client, token_value, member)).status_code == 200
+    interleaved = False
+
+    async def read_then_remove(session: Any, *, token_hash: str, now: datetime) -> Any:
+        """Поиск приглашения в присоединении: прочитав приглашение, первый поиск пропускает
+        вперёд удаление участника владельцем — то же окно «чтение до удаления, запись
+        после», что и при настоящей гонке."""
+        nonlocal interleaved
+        invite = await find_active_invite(session, token_hash=token_hash, now=now)
+        if not interleaved:
+            removed = await client.delete(member_path(account_id, member_id), headers=owner)
+            assert removed.status_code == 204, removed.text
+            interleaved = True
+        return invite
+
+    # Маршрут ищет приглашение по имени своего модуля — подменяется именно оно.
+    monkeypatch.setattr("app.api.sharing.find_active_invite", read_then_remove)
+    racing = await join(client, token_value, member)
+
+    assert interleaved
+    assert racing.status_code == 404, racing.text
+    assert racing.json() == NOT_FOUND_BODY
+    assert await member_user_ids(client, owner, account_id) == [str(owner_id)]
+    assert await listed_invite_ids(client, owner, account_id) == []
+    assert str(account_id) not in await listed_account_ids(client, member)
 
 
 # --- Защита маршрутов; порядок проверок ---

@@ -80,8 +80,9 @@ def sqlite_url(path: Path) -> str:
 def child_environment(**variables: str) -> dict[str, str]:
     """Окружение дочернего процесса: как у теста, но с заданными переменными приложения.
 
-    `CORS_ORIGINS` и переменные аутентификации не наследуются: проверки запуска и
-    команд без них не должны зависеть от оболочки, в которой запущен pytest.
+    `CORS_ORIGINS` и переменные аутентификации и совместного доступа не наследуются:
+    проверки запуска и команд без них не должны зависеть от оболочки, в которой запущен
+    pytest.
     """
     environment = dict(os.environ)
     for name in (
@@ -90,6 +91,7 @@ def child_environment(**variables: str) -> dict[str, str]:
         "TELEGRAM_INIT_DATA_MAX_AGE_SECONDS",
         "JWT_SECRET",
         "JWT_EXPIRES_SECONDS",
+        "INVITE_EXPIRES_SECONDS",
         "DEV_AUTH_ENABLED",
     ):
         environment.pop(name, None)
