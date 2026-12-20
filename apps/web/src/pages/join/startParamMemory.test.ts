@@ -1,6 +1,6 @@
 import { HANDLED_START_PARAM_KEY, handledStartParam, rememberStartParam } from './startParamMemory';
 
-it('запись и чтение; новое значение заменяет прежнее; недоступное хранилище — без падения и с чтением из памяти', () => {
+it('запись и чтение; новое значение заменяет прежнее; недоступное хранилище — без падения и с чтением из памяти; старое значение в хранилище не пересиливает память', () => {
   window.sessionStorage.clear();
   expect(handledStartParam()).toBeNull();
 
@@ -21,6 +21,12 @@ it('запись и чтение; новое значение заменяет �
   try {
     expect(() => rememberStartParam('t3')).not.toThrow();
     expect(handledStartParam()).toBe('t3');
+    // Чтение восстановлено, запись — нет: в хранилище осталось старое значение, актуальное — в памяти.
+    getItem.mockRestore();
+    expect(window.sessionStorage.getItem(HANDLED_START_PARAM_KEY)).toBe('t2');
+    expect(handledStartParam()).toBe('t3');
+    expect(() => rememberStartParam('t4')).not.toThrow();
+    expect(handledStartParam()).toBe('t4');
   } finally {
     getItem.mockRestore();
     setItem.mockRestore();

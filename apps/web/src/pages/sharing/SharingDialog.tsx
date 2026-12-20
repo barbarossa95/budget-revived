@@ -7,12 +7,11 @@ import type {
   InviteCreatedResponse,
   MemberResponse,
 } from '../../shared/api/generated/model';
-import { CANCEL_BUTTON, DELETE_BUTTON, RETRY_LABEL } from '../accounts/messages';
+import { CANCEL_BUTTON, CLOSE_BUTTON, DELETE_BUTTON, RETRY_LABEL } from '../accounts/messages';
 import { InvitesList } from './InvitesList';
 import { InviteLinkPanel } from './InviteLinkPanel';
 import { MembersList } from './MembersList';
 import {
-  CLOSE_BUTTON,
   CREATE_INVITE_ACTION,
   REMOVE_MEMBER_REVOKES_INVITES_MESSAGE,
   REMOVE_MEMBER_TITLE,
@@ -43,7 +42,10 @@ interface SharingDialogProps {
   open: boolean;
   /** Счёт окна; пока окно закрывается анимацией, остаётся прежним (`null` — до первого открытия). */
   account: AccountResponse | null;
-  /** Окно закрыто: «Закрыть», «Готово»-путь, Escape, касание затемнения. */
+  /**
+   * Окно закрыто: «Закрыть», «Готово»-путь, Escape, касание затемнения (в подтверждении
+   * удаления Escape и затемнение возвращают к списку, не закрывая окно).
+   */
   onClose: () => void;
 }
 
@@ -62,6 +64,9 @@ interface SharingDialogProps {
  *
  * Пока запрос изменения идёт, кнопки окна недоступны, окно нельзя закрыть маской и Escape —
  * повторного запроса нет, а результат не должен потеряться из виду.
+ *
+ * Escape и касание затемнения закрывают окно, а в подтверждении удаления — как «Отмена» —
+ * возвращают к списку участников, не закрывая окно.
  */
 export function SharingDialog({ open, account, onClose }: SharingDialogProps) {
   const accountId = account?.id ?? '';
@@ -109,9 +114,19 @@ export function SharingDialog({ open, account, onClose }: SharingDialogProps) {
   });
 
   const pending = create.isPending || revoke.isPending || remove.isPending;
-  const ownerBlocked = pending || failure?.failure.ownerBlocked === true;
   const members = useAccountMembers({ accountId, enabled: open && account !== null });
   const invites = useAccountInvites({ accountId, enabled: open && isOwner });
+
+  // Действия владельца недоступны, пока запрос изменения идёт, после окончательного отказа
+  // изменения (403 — право управления потеряно) и пока загрузка списка не закончилась 403:
+  // право потеряно и до первого нажатия. Успешный повтор загрузки снимает блокировку.
+  const loadBlocked = (error: unknown): boolean =>
+    getSharingFailure(error, 'load-members')?.ownerBlocked === true;
+  const ownerBlocked =
+    pending ||
+    loadBlocked(members.error) ||
+    loadBlocked(invites.error) ||
+    failure?.failure.ownerBlocked === true;
 
   const forgetInvite = (): void => {
     setCreatedInvite(null);
@@ -274,7 +289,7 @@ export function SharingDialog({ open, account, onClose }: SharingDialogProps) {
       keyboard={!pending}
       focusable={{ focusTriggerAfterClose: false }}
       footer={null}
-      onCancel={close}
+      onCancel={view === 'remove' ? cancelRemove : close}
     >
       {content}
     </Modal>

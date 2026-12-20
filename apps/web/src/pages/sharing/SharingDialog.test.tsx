@@ -200,7 +200,7 @@ describe('Окно «Участники счёта»', () => {
     }
   });
 
-  it('Удаление участника: подтверждение с предупреждением об отзыве приглашений, «Отмена» без запроса, «Удалить» дважды — один DELETE; 404 — «Этот участник уже удалён из счёта.»', async () => {
+  it('Удаление участника: подтверждение с предупреждением об отзыве приглашений, «Отмена» и Escape — назад к списку без запроса, «Удалить» дважды — один DELETE; 404 — «Этот участник уже удалён из счёта.»', async () => {
     const fetchMock = ownerResponses(
       // Открытие: есть активное приглашение.
       invitesResponse([INVITE]),
@@ -235,6 +235,19 @@ describe('Окно «Участники счёта»', () => {
     // «Отмена» — назад к списку без запроса.
     await user.click(screen.getByRole('button', { name: 'Отмена' }));
     expect(screen.queryByText('Удалить участника «Пётр»?')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls).toHaveLength(step);
+
+    // Escape в подтверждении — то же, что «Отмена»: окно не закрывается, показан список участников.
+    await user.click(screen.getByRole('button', { name: 'Удалить участника «Пётр»' }));
+    expect(
+      screen.getByText('Удалить участника «Пётр»? Доступ к счёту будет закрыт.'),
+    ).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByText('Удалить участника «Пётр»?')).not.toBeInTheDocument();
+    expect(withinDialog().getByRole('button', { name: 'Удалить участника «Анна»' })).toBeEnabled();
+    expect(
+      withinDialog().getByRole('button', { name: 'Пригласить по ссылке' }),
+    ).toBeInTheDocument();
     expect(fetchMock.mock.calls).toHaveLength(step);
 
     // «Удалить» дважды — один DELETE; после 204 списки обновлены.
@@ -306,6 +319,37 @@ describe('Окно «Участники счёта»', () => {
       `POST ${INVITES_URL}`,
       `GET ${INVITES_URL}`,
     ]);
+  });
+
+  it('Загрузка списков ответила 403: действия владельца недоступны до закрытия окна, список счетов обновлён', async () => {
+    const fetchMock = stubFetch(
+      accountsResponse(OWNER_ACCOUNTS),
+      jsonResponse({ detail: 'Forbidden' }, 403),
+      jsonResponse({ detail: 'Forbidden' }, 403),
+      accountsResponse(OWNER_ACCOUNTS),
+    );
+    renderAccountApp();
+    await screen.findByText('Карта');
+    await openMembers(userEvent.setup());
+
+    // Оба списка сообщили о потерянном праве управления — без «Повторить» и без действий владельца.
+    expect(
+      await screen.findAllByText('Управлять участниками счёта может только его владелец.'),
+    ).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Повторить' })).not.toBeInTheDocument();
+    expect(withinDialog().getByRole('button', { name: 'Пригласить по ссылке' })).toBeDisabled();
+    expect(
+      withinDialog().queryByRole('button', { name: /^Удалить участника/ }),
+    ).not.toBeInTheDocument();
+    expect(withinDialog().getByRole('button', { name: 'Закрыть' })).toBeEnabled();
+    // Право управления потеряно — строка счёта могла устареть: список счетов перечитан.
+    await waitFor(() =>
+      expect(calls(fetchMock, 1)).toEqual([
+        `GET ${MEMBERS_URL}`,
+        `GET ${INVITES_URL}`,
+        `GET ${LIST}`,
+      ]),
+    );
   });
 
   it('Фокус, цели нажатия и доступность: после «Закрыть» фокус — на действии строки; классы целей не менее 44 px; тексты для вспомогательных технологий — русские; заголовок один; длинная ссылка показана целиком', async () => {

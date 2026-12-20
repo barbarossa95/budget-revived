@@ -9,10 +9,10 @@ import type { AccountResponse } from '../shared/api/generated/model';
 import { AccountFormDialog } from './accounts/AccountFormDialog';
 import { AccountsList } from './accounts/AccountsList';
 import { DeleteAccountDialog } from './accounts/DeleteAccountDialog';
-import { ACCOUNTS_TITLE, CREATE_ACTION } from './accounts/messages';
+import { ACCOUNTS_TITLE, CLOSE_BUTTON, CREATE_ACTION } from './accounts/messages';
 import { useAccounts } from './accounts/useAccounts';
-import { NOTICE_CLOSE_ACTION, joinedNotice } from './join/messages';
-import { joinedAccountName } from './join/useInviteJoin';
+import { joinedAccountName } from './join/joinState';
+import { joinedNotice } from './join/messages';
 import { SharingDialog } from './sharing/SharingDialog';
 
 /** Что открыто: окно и элемент, открывший его (`null` — все окна закрыты). */
@@ -48,12 +48,28 @@ export function AccountsPage() {
   const focusTarget = useRef<FocusTarget | null>(null);
 
   // Уведомление «Вы присоединились к счёту «…»»: имя приходит состоянием маршрута от экрана
-  // присоединения и один раз запоминается здесь, а запись истории сразу заменяется записью
+  // присоединения и запоминается здесь один раз, а запись истории сразу заменяется записью
   // без состояния — перезагрузка и возврат в раздел не показывают уведомление повторно.
+  //
+  // Раздел может быть открыт заранее: пользователь ушёл на «Счета» нижней навигацией во время
+  // запроса присоединения, и ответ сменил состояние маршрута уже в открытом разделе. Поэтому
+  // имя запоминается при каждом изменении состояния маршрута, а не только при монтировании
+  // (правило «хранить сведения о прошлых рендерах», без setState в эффекте).
   const [notice, setNotice] = useState<string | null>(() => joinedAccountName(location.state));
+  const [seenRouteState, setSeenRouteState] = useState<unknown>(location.state);
+  if (location.state !== seenRouteState) {
+    setSeenRouteState(location.state);
+    const name = joinedAccountName(location.state);
+    if (name !== null) setNotice(name);
+  }
   useEffect(() => {
-    if (location.state !== null) navigate(location.pathname, { replace: true, state: null });
-  }, [location.state, location.pathname, navigate]);
+    // Иное состояние маршрута (не о присоединении) запись истории не заменяет.
+    if (joinedAccountName(location.state) === null) return;
+    navigate(
+      { pathname: location.pathname, search: location.search, hash: location.hash },
+      { replace: true, state: null },
+    );
+  }, [location.state, location.pathname, location.search, location.hash, navigate]);
 
   // Счёт, для которого открыты окна, переживает закрытие: пока окно закрывается анимацией,
   // его содержимое (заголовок, имя счёта) остаётся прежним, а не сменяется на другой режим.
@@ -119,7 +135,7 @@ export function AccountsPage() {
           title={joinedNotice(notice)}
           action={
             <Button className="accounts-dialog__button" onClick={() => setNotice(null)}>
-              {NOTICE_CLOSE_ACTION}
+              {CLOSE_BUTTON}
             </Button>
           }
           classNames={ALERT_CLASS_NAMES}

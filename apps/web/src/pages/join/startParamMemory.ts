@@ -11,15 +11,20 @@
 
 export const HANDLED_START_PARAM_KEY = 'budgen.handled_start_param';
 
-/** Запас в памяти — только пока `sessionStorage` недоступен; после успешной записи снимается. */
+/**
+ * Запас в памяти — пока `sessionStorage` недоступен; после успешной записи снимается.
+ * Читается прежде хранилища: если запись не удалась, в хранилище осталось старое значение,
+ * а актуальное — здесь.
+ */
 let memoryFallback: string | null = null;
 
 /** Обработанный параметр запуска или `null`, если его не было. */
 export const handledStartParam = (): string | null => {
+  if (memoryFallback !== null) return memoryFallback;
   try {
-    return window.sessionStorage.getItem(HANDLED_START_PARAM_KEY) ?? memoryFallback;
+    return window.sessionStorage.getItem(HANDLED_START_PARAM_KEY);
   } catch {
-    return memoryFallback;
+    return null;
   }
 };
 

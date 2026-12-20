@@ -301,6 +301,11 @@ body {
   width: 100%;
 }
 
+/* Кнопки экрана присоединения — цели касания не ниже 44 px, как кнопки окон раздела. */
+.join-actions > .ant-btn {
+  min-height: 44px;
+}
+
 .join-status {
   overflow-wrap: anywhere;
 }

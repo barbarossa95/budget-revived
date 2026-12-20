@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router';
 import { UNEXPECTED_RESPONSE_MESSAGE, getErrorMessage, isApiError } from '../../shared/api/errors';
 import { getGetAccountsQueryKey, postInvitesJoin } from '../../shared/api/generated';
 import type { AccountResponse } from '../../shared/api/generated/model';
+import { joinedLocationState } from './joinState';
 
 /**
  * Состояние присоединения: `joining` — запрос в полёте; `joined` — счёт получен (выполнен
@@ -18,18 +19,6 @@ export type JoinState =
   | { status: 'invalid' }
   | { status: 'own' }
   | { status: 'failed'; message: string; retrying: boolean };
-
-/** Состояние маршрута после присоединения: раздел «Счета» показывает уведомление с именем счёта. */
-export interface JoinedLocationState {
-  joinedAccount: { name: string };
-}
-
-/** Имя счёта из состояния маршрута (после присоединения) либо `null` — состояние иного вида. */
-export const joinedAccountName = (state: unknown): string | null => {
-  if (typeof state !== 'object' || state === null) return null;
-  const name = (state as Partial<JoinedLocationState>).joinedAccount?.name;
-  return typeof name === 'string' ? name : null;
-};
 
 /** Тело ответа 200 по контракту — счёт; иначе (`undefined`, не объект, без имени) — не читаемо. */
 const asAccount = (data: unknown): AccountResponse | null => {
@@ -59,8 +48,9 @@ const failureState = (error: unknown): JoinState => {
  *
  * Успех: список счетов становится недействительным (всегда — присоединение состоялось, даже если
  * экран уже покинули) и открывается `/accounts` с именем счёта в состоянии маршрута; `replace`
- * убирает адрес с токеном из истории. Токен передаётся только телом запроса: на экране
- * и в консоли его нет.
+ * убирает адрес с токеном из истории. Раздел «Счета» читает это состояние и тогда, когда он уже
+ * открыт (пользователь ушёл на него нижней навигацией во время запроса). Токен передаётся
+ * только телом запроса: на экране и в консоли его нет.
  */
 export function useInviteJoin(token: string): { state: JoinState; retry: () => void } {
   const queryClient = useQueryClient();
@@ -78,7 +68,7 @@ export function useInviteJoin(token: string): { state: JoinState; retry: () => v
         return;
       }
       void queryClient.invalidateQueries({ queryKey: getGetAccountsQueryKey() });
-      navigate('/accounts', { replace: true, state: { joinedAccount: { name: account.name } } });
+      navigate('/accounts', { replace: true, state: joinedLocationState(account.name) });
       setState({ status: 'joined', account });
     },
     [queryClient, navigate],

@@ -48,6 +48,8 @@ export const SAVE_BUTTON = 'Сохранить';
 export const CANCEL_BUTTON = 'Отмена';
 export const DELETE_BUTTON = 'Удалить';
 export const RETRY_LABEL = 'Повторить';
+/** Общая кнопка закрытия окна и уведомлений раздела (окно участников, уведомление о присоединении). */
+export const CLOSE_BUTTON = 'Закрыть';
 
 /** Сообщения правила названия (задаются в `accountName.ts`). */
 export const NAME_REQUIRED_MESSAGE = 'Введите название счёта.';

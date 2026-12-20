@@ -1,8 +1,9 @@
 import { HomeOutlined, LogoutOutlined, WalletOutlined } from '@ant-design/icons';
 import { Button, Flex, theme } from 'antd';
 import type { CSSProperties, ReactNode } from 'react';
-import { NavLink, Outlet } from 'react-router';
+import { NavLink, Outlet, useLocation } from 'react-router';
 
+import { isJoinPath } from '../pages/join/joinState';
 import { RouteErrorBoundary } from './RouteErrorBoundary';
 import { useAuth } from './auth/AuthProvider';
 import './styles.css';
@@ -23,10 +24,15 @@ const NAV_ITEMS: ReadonlyArray<{ to: string; label: string; icon: ReactNode }> =
  *
  * Имя пользователя — обычный текст, не заголовок (единственный `h1` — заголовок страницы).
  * Подтверждения выхода нет: это прототип, а обратный вход требует одного нажатия.
+ *
+ * С экрана присоединения (`/join/<token>`) нижняя навигация уходит заменой записи истории —
+ * как кнопка «К счетам»: иначе «назад» возвращал бы на адрес с токеном и повторял присоединение.
  */
 export function AppShell() {
   const { token } = theme.useToken();
   const { user, logout } = useAuth();
+  const { pathname } = useLocation();
+  const replace = isJoinPath(pathname);
 
   return (
     <div className="app" style={{ '--app-nav-active-color': token.colorPrimary } as CSSProperties}>
@@ -61,6 +67,7 @@ export function AppShell() {
             key={to}
             to={to}
             end={to === '/'}
+            replace={replace}
             className={({ isActive }) =>
               isActive ? 'app-nav__item app-nav__item--active' : 'app-nav__item'
             }

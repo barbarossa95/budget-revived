@@ -24,6 +24,5 @@ export const JOIN_FAILED_TITLE = 'Не удалось присоединитьс
 
 export const TO_ACCOUNTS_ACTION = 'К счетам';
 
-/** Уведомление на разделе «Счета» после успеха; кнопка «Закрыть» его убирает. */
+/** Уведомление на разделе «Счета» после успеха; общая кнопка «Закрыть» (`CLOSE_BUTTON`) его убирает. */
 export const joinedNotice = (name: string): string => `Вы присоединились к счёту «${name}»`;
-export const NOTICE_CLOSE_ACTION = 'Закрыть';
