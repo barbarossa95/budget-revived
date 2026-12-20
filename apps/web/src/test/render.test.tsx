@@ -1,6 +1,8 @@
 import { QueryClient, focusManager, useQuery, useQueryClient } from '@tanstack/react-query';
 import { screen, waitFor } from '@testing-library/react';
-import { Empty, theme } from 'antd';
+import userEvent from '@testing-library/user-event';
+import { Empty, Modal, theme } from 'antd';
+import { useState } from 'react';
 import type { Mock } from 'vitest';
 import { useLocation } from 'react-router';
 
@@ -12,7 +14,7 @@ import { useAuth } from '../app/auth/AuthProvider';
 import { queryClientConfig } from '../app/queryClient';
 import { SIGNED_IN_USER, createTestQueryClient, renderApp } from './render';
 
-/** Читает контекст провайдеров: переданный `QueryClient` и токен темы. */
+/** Читает контекст провайдеров: переданный `QueryClient` и токен темы (в том числе `motion`). */
 function ProvidersProbe({ expectedClient }: { expectedClient: unknown }) {
   const client = useQueryClient();
   const { token } = theme.useToken();
@@ -22,6 +24,26 @@ function ProvidersProbe({ expectedClient }: { expectedClient: unknown }) {
         {client === expectedClient ? 'тот же клиент' : 'другой клиент'}
       </output>
       <output aria-label="Высота элемента управления">{token.controlHeight}</output>
+      <output aria-label="Движение">{String(token.motion)}</output>
+    </>
+  );
+}
+
+/** Окно antd, открываемое и закрываемое кнопками: проверяет синхронное закрытие в тестовой среде. */
+function DialogProbe() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)}>Открыть окно</button>
+      <Modal
+        open={open}
+        destroyOnHidden
+        closable={false}
+        footer={null}
+        onCancel={() => setOpen(false)}
+      >
+        <button onClick={() => setOpen(false)}>Закрыть</button>
+      </Modal>
     </>
   );
 }
@@ -72,6 +94,31 @@ describe('помощник renderApp: настоящая цепочка пров
     expect(screen.getByRole('status', { name: 'Высота элемента управления' })).toHaveTextContent(
       '44',
     );
+  });
+
+  it('тестовая среда: движение antd выключено, окно закрывается синхронно', async () => {
+    // Тема та же, что в приложении (controlHeight = 44), но `motion: false` — иначе в jsdom
+    // переход antd не завершается и `Modal` остаётся в DOM после закрытия.
+    renderApp(
+      <>
+        <ProvidersProbe expectedClient={null} />
+        <DialogProbe />
+      </>,
+    );
+
+    expect(screen.getByRole('status', { name: 'Высота элемента управления' })).toHaveTextContent(
+      '44',
+    );
+    expect(screen.getByRole('status', { name: 'Движение' })).toHaveTextContent('false');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Открыть окно' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Закрыть' }));
+    // Синхронно, без ожидания: анимации закрытия в тестовой среде нет.
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('QueryClient: приложению передан клиент рендера с умолчаниями приложения, но без повторов', () => {

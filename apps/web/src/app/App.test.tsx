@@ -30,13 +30,6 @@ const renderRoutes = (path: string) =>
     { initialEntries: [path], signedIn: true },
   );
 
-const renderAccountsWithoutNetwork = () => {
-  const fetchMock = vi.fn<typeof fetch>();
-  vi.stubGlobal('fetch', fetchMock);
-  const view = renderRoutes('/accounts');
-  return { ...view, fetchMock };
-};
-
 const shellCss = (): string => read('./styles.css');
 
 afterEach(() => {
@@ -127,7 +120,9 @@ describe('Разделы и маршруты', () => {
 
     expect(screen.getByRole('status', { name: 'Текущий адрес' })).toHaveTextContent('/accounts');
     expect(navLink('Счета')).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByText('Здесь будет список счетов.')).toBeInTheDocument();
+    // Показана страница раздела: заголовок и — синхронно, до ответа API — состояние загрузки списка.
+    expect(screen.getByRole('heading', { level: 1, name: 'Счета' })).toBeInTheDocument();
+    expect(screen.getByText('Загружаем счета…')).toBeInTheDocument();
   });
 
   it('Раздел «Счета» остаётся активным на вложенном адресе /accounts/abc', () => {
@@ -152,16 +147,6 @@ describe('Структура заголовков', () => {
 
     // Название приложения в шапке — не заголовок документа.
     expect(within(screen.getByRole('banner')).queryAllByRole('heading')).toHaveLength(0);
-  });
-});
-
-describe('Раздел «Счета» показывает заглушку', () => {
-  it('Открыт раздел «Счета»: заголовок «Счета», текст заглушки, запросов к API нет', () => {
-    const { fetchMock } = renderAccountsWithoutNetwork();
-
-    expect(screen.getByRole('heading', { level: 1, name: 'Счета' })).toBeInTheDocument();
-    expect(screen.getByText('Здесь будет список счетов.')).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

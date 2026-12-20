@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 
 import type { TokenResponse, UserResponse } from '../shared/api/generated/model';
 import { tokenStorage } from '../shared/auth/tokenStorage';
+import { accountsResponse } from '../test/accounts';
 import { authorizationOf, jsonResponse, requestsTo, requestedUrls, stubFetch } from '../test/auth';
 import { englishAssistiveText } from '../test/a11y';
 import { renderApp } from '../test/render';
@@ -43,6 +44,9 @@ describe('Выход из приложения в обычном браузер�
     renderApp(<App />, { initialEntries: ['/accounts'], signedIn: true });
     expect(screen.getByRole('heading', { level: 1, name: 'Счета' })).toBeInTheDocument();
     expect(storedToken()).not.toBeNull();
+    // Чтение списка счетов на /accounts до выхода законно; после выхода новых запросов нет.
+    const requestsBeforeLogout = fetchMock.mock.calls.length;
+    expect(requestsBeforeLogout).toBeGreaterThanOrEqual(1);
 
     await userEvent.setup().click(within(banner()).getByRole('button', { name: 'Выйти' }));
 
@@ -54,11 +58,18 @@ describe('Выход из приложения в обычном браузер�
     expect(screen.queryByRole('link', { name: 'Счета' })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { level: 1, name: 'Счета' })).not.toBeInTheDocument();
     // Выход локальный: запросов к API нет.
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.length).toBe(requestsBeforeLogout);
   });
 
   it('После выхода вход с идентификатором 43 и именем «Пётр»: в шапке «Пётр», а не «Иван Петров»', async () => {
-    const fetchMock = stubFetch(jsonResponse(PYOTR_TOKEN, 200), jsonResponse(PYOTR, 200));
+    // Первый запрос — список счетов «Ивана Петрова» при монтировании раздела; после входа —
+    // запрос входа, /api/me и снова список, уже пользователя «Пётр».
+    const fetchMock = stubFetch(
+      accountsResponse([]),
+      jsonResponse(PYOTR_TOKEN, 200),
+      jsonResponse(PYOTR, 200),
+      accountsResponse([]),
+    );
     renderApp(<App />, { initialEntries: ['/accounts'], signedIn: true });
     expect(within(banner()).getByText('Иван Петров')).toBeInTheDocument();
     const user = userEvent.setup();
@@ -75,7 +86,12 @@ describe('Выход из приложения в обычном браузер�
     expect(screen.queryByText('Иван Петров')).not.toBeInTheDocument();
     expect(screen.queryByText(DEV_LOGIN_TITLE)).not.toBeInTheDocument();
 
-    expect(requestedUrls(fetchMock)).toEqual(['/api/auth/dev', '/api/me']);
+    expect(requestedUrls(fetchMock)).toEqual([
+      '/api/accounts',
+      '/api/auth/dev',
+      '/api/me',
+      '/api/accounts',
+    ]);
     const [, loginInit] = requestsTo(fetchMock, '/api/auth/dev')[0] ?? [];
     expect(loginInit?.body).toBe(JSON.stringify({ telegram_id: 43, name: 'Пётр' }));
     expect(authorizationOf(loginInit)).toBeNull();
@@ -97,6 +113,8 @@ describe('Выход из приложения в обычном браузер�
   it('Токен выхода не восстанавливается сам: после «Выйти» форма остаётся и запросов входа нет', async () => {
     const fetchMock = stubFetch();
     const { queryClient } = renderApp(<App />, { initialEntries: ['/accounts'], signedIn: true });
+    // До выхода мог быть только запрос списка счетов раздела.
+    const requestsBeforeLogout = fetchMock.mock.calls.length;
 
     await userEvent.setup().click(within(banner()).getByRole('button', { name: 'Выйти' }));
     // Возврат в окно (фоновая перепроверка) не возвращает сессию.
@@ -106,6 +124,8 @@ describe('Выход из приложения в обычном браузер�
 
     expect(tokenStorage.get()).toBeNull();
     expect(screen.getByText(DEV_LOGIN_TITLE)).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled();
+    // Новых запросов после выхода нет.
+    expect(fetchMock.mock.calls.length).toBe(requestsBeforeLogout);
+    expect(requestedUrls(fetchMock).every((url) => url === '/api/accounts')).toBe(true);
   });
 });

@@ -11,6 +11,17 @@ vi.mock('../shared/telegram/telegramBridge', () => ({
   initTelegramBridge: vi.fn(),
 }));
 
+// Движение antd в тестах выключено: в jsdom переходы antd не завершаются (событие
+// `transitionend` не наступает), и `Modal` остаётся в DOM после закрытия — закрытие
+// окна нельзя ни проверить, ни снять блокировку с кнопок. Тема та же, что в приложении,
+// отличается только токен `motion` (причина закреплена тестом в `render.test.tsx`).
+vi.mock('../app/theme', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../app/theme')>();
+  return {
+    theme: { ...original.theme, token: { ...original.theme.token, motion: false } },
+  };
+});
+
 // Заглушки глобальных объектов, поставленные тестами и помощником `renderApp`,
 // снимаются после каждого теста — в том числе в окружении `node`.
 afterEach(() => {

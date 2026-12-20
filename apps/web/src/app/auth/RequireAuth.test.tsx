@@ -11,6 +11,7 @@ import { SERVER_UNREACHABLE_MESSAGE } from '../../shared/api/errors';
 import { REQUEST_TIMEOUT_MS } from '../../shared/api/mutator';
 import { tokenStorage } from '../../shared/auth/tokenStorage';
 import { getTelegramInitData } from '../../shared/telegram/telegramBridge';
+import { CASH, accountsResponse } from '../../test/accounts';
 import { englishAssistiveText } from '../../test/a11y';
 import { cssRule, readFile } from '../../test/css';
 import {
@@ -38,6 +39,7 @@ const TOKEN: TokenResponse = {
 
 const LOGIN = '/api/auth/telegram';
 const ME = '/api/me';
+const ACCOUNTS = '/api/accounts';
 
 const SIGNING_IN = 'Выполняется вход…';
 const LOGIN_FAILED = 'Не удалось войти';
@@ -92,14 +94,18 @@ const expectLoginScreen = (title: string) => {
   expect(englishAssistiveText(document.body)).toEqual([]);
 };
 
-/** Оболочки и экранов приложения на экране нет. */
+/** Оболочки и экранов приложения на экране нет — ни разделов, ни навигации, ни страницы 404. */
 const expectNoAppScreens = () => {
   expect(screen.queryByRole('banner')).not.toBeInTheDocument();
   expect(screen.queryByRole('link', { name: 'Главная' })).not.toBeInTheDocument();
   expect(screen.queryByRole('link', { name: 'Счета' })).not.toBeInTheDocument();
   expect(screen.queryByRole('heading', { level: 1, name: 'Главная' })).not.toBeInTheDocument();
   expect(screen.queryByRole('heading', { level: 1, name: 'Счета' })).not.toBeInTheDocument();
-  expect(screen.queryByText('Здесь будет список счетов.')).not.toBeInTheDocument();
+  // Признаки раздела «Счета»: кнопка создания, состояния списка и имена счетов.
+  expect(screen.queryByRole('button', { name: 'Создать счёт' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Загружаем счета…')).not.toBeInTheDocument();
+  expect(screen.queryByText('Счетов пока нет.')).not.toBeInTheDocument();
+  expect(screen.queryByText(CASH.name)).not.toBeInTheDocument();
   expect(screen.queryByText('Страница не найдена')).not.toBeInTheDocument();
 };
 
@@ -126,23 +132,34 @@ afterEach(() => {
 });
 
 describe('Экран без Telegram: без сессии, вне Telegram и без флага разработки', () => {
-  it.each(['/', '/accounts'])(
-    'На %s показан «Откройте приложение в Telegram»; навигации и текстов разделов нет, запросов входа нет',
-    (path) => {
-      const fetchMock = stubFetch();
+  it('Открыт в обычном браузере: на / показан «Откройте приложение в Telegram»; навигации и текстов разделов нет, запросов входа нет', () => {
+    const fetchMock = stubFetch();
 
-      renderProtected([path]);
+    renderProtected(['/']);
 
-      expect(screen.getAllByText(TELEGRAM_REQUIRED)).toHaveLength(2);
-      expectLoginScreen(TELEGRAM_REQUIRED);
-      expectNoAppScreens();
-      // Флаг разработки выключен (env не подменён): формы для разработки нет.
-      expect(screen.queryByText('Вход для разработки')).not.toBeInTheDocument();
-      expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
-      expect(address()).toHaveTextContent(path);
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
+    expect(screen.getAllByText(TELEGRAM_REQUIRED)).toHaveLength(2);
+    expectLoginScreen(TELEGRAM_REQUIRED);
+    expectNoAppScreens();
+    // Флаг разработки выключен (env не подменён): формы для разработки нет.
+    expect(screen.queryByText('Вход для разработки')).not.toBeInTheDocument();
+    expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
+    expect(address()).toHaveTextContent('/');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('Открыт адрес раздела: на /accounts показан тот же экран, без падения и без признаков раздела «Счета»; запросов нет', () => {
+    const fetchMock = stubFetch();
+
+    renderProtected(['/accounts']);
+
+    expect(screen.getAllByText(TELEGRAM_REQUIRED)).toHaveLength(2);
+    expectLoginScreen(TELEGRAM_REQUIRED);
+    expectNoAppScreens();
+    expect(screen.queryByText('Вход для разработки')).not.toBeInTheDocument();
+    expect(address()).toHaveTextContent('/accounts');
+    // Список счетов не запрашивается: раздел не показывается.
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
   it('На /unknown показан тот же экран, текста «Страница не найдена» нет', () => {
     const fetchMock = stubFetch();
@@ -183,7 +200,7 @@ describe('Экран без Telegram: без сессии, вне Telegram и б
 });
 
 describe('Состояние входа в Telegram', () => {
-  it('Без токена сплэш «Выполняется вход…» виден уже при первом рендере (синхронно); навигации нет', () => {
+  it('Открыт раздел без входа: без токена сплэш «Выполняется вход…» на /accounts виден уже при первом рендере (синхронно); навигации и признаков раздела «Счета» нет', () => {
     inTelegram();
     stubFetch('hang');
 
@@ -201,13 +218,19 @@ describe('Состояние входа в Telegram', () => {
 describe('Глубокие ссылки сохраняются после входа', () => {
   it('Вход по глубокой ссылке: на /accounts вход отвечает 200, /api/me — 200 → заголовок «Счета», адрес /accounts', async () => {
     inTelegram();
-    const fetchMock = stubFetch(jsonResponse(TOKEN, 200), jsonResponse(IVAN, 200));
+    const fetchMock = stubFetch(
+      jsonResponse(TOKEN, 200),
+      jsonResponse(IVAN, 200),
+      accountsResponse([]),
+    );
 
     renderProtected(['/accounts']);
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Счета' })).toBeInTheDocument();
     expect(address()).toHaveTextContent('/accounts');
-    expect(requestedUrls(fetchMock)).toEqual([LOGIN, ME]);
+    // Раздел открывается по своему запросу: список счетов — после входа и проверки сессии.
+    await waitFor(() => expect(requestedUrls(fetchMock)).toEqual([LOGIN, ME, ACCOUNTS]));
+    expect(await screen.findByText('Счетов пока нет.')).toBeInTheDocument();
     expectNoLoginScreens();
   });
 
@@ -227,24 +250,36 @@ describe('Глубокие ссылки сохраняются после вхо
 });
 
 describe('Экран входа не показывается вошедшим', () => {
-  it.each(['/', '/accounts', '/unknown'])(
+  it.each([
+    ['/', ['/api/health']],
+    ['/accounts', [ACCOUNTS]],
+    ['/unknown', []],
+  ])(
     'Сессия сохранена, мост даёт initData: на %s запросов входа нет и нет ни одного текста экранов входа',
-    async (path) => {
+    async (path, expectedUrls) => {
       inTelegram();
-      const fetchMock = stubFetch(jsonResponse(HEALTH, 200));
+      const fetchMock = stubFetch(
+        path === '/accounts' ? accountsResponse([CASH]) : jsonResponse(HEALTH, 200),
+      );
 
       renderProtected([path], { signedIn: true });
 
       // Синхронно: сессия создана без сети, экраны приложения открыты сразу.
       expectNoLoginScreens();
-      // И после ответа главной страницы (путь `/`) — тоже.
-      await waitFor(() =>
-        expect(screen.queryByText('Проверяем связь с сервером…')).not.toBeInTheDocument(),
-      );
+      // И после ответа страницы — тоже. Единственные запросы — запросы самой страницы
+      // (главная — состояние API, раздел «Счета» — список счетов), не входа.
+      await waitFor(() => expect(requestedUrls(fetchMock)).toEqual(expectedUrls));
+      if (path === '/') {
+        await waitFor(() =>
+          expect(screen.queryByText('Проверяем связь с сервером…')).not.toBeInTheDocument(),
+        );
+      }
+      if (path === '/accounts') {
+        expect(await screen.findByText(CASH.name)).toBeInTheDocument();
+      }
       expectNoLoginScreens();
       expect(requestsTo(fetchMock, LOGIN)).toHaveLength(0);
       expect(requestsTo(fetchMock, ME)).toHaveLength(0);
-      expect(requestedUrls(fetchMock).every((url) => url === '/api/health')).toBe(true);
     },
   );
 });
@@ -368,7 +403,8 @@ describe('Сбой проверки сессии', () => {
   ])(
     'Сессия подтверждена, фоновая перепроверка /api/me завершается %s: экраны приложения остаются',
     async (_name, outcome) => {
-      const fetchMock = stubFetch(outcome());
+      // Первый запрос на /accounts — список счетов (страница раздела), второй — перепроверка /api/me.
+      const fetchMock = stubFetch(accountsResponse([CASH]), outcome());
       const { queryClient } = renderProtected(['/accounts'], { signedIn: true });
       expect(screen.getByRole('heading', { level: 1, name: 'Счета' })).toBeInTheDocument();
 
@@ -383,7 +419,8 @@ describe('Сбой проверки сессии', () => {
       });
 
       expect(screen.getByRole('heading', { level: 1, name: 'Счета' })).toBeInTheDocument();
-      expect(screen.getByText('Здесь будет список счетов.')).toBeInTheDocument();
+      // Раздел на месте: показана строка счёта.
+      expect(await screen.findByText(CASH.name)).toBeInTheDocument();
       expect(screen.queryByText(LOGIN_FAILED)).not.toBeInTheDocument();
       expect(screen.queryByText(SIGNING_IN)).not.toBeInTheDocument();
       expect(requestsTo(fetchMock, ME)).toHaveLength(1);

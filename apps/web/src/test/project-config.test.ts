@@ -192,6 +192,54 @@ describe('README описывает вход в веб-клиент', () => {
   });
 });
 
+describe('README описывает раздел «Счета» веб-клиента', () => {
+  const readme = readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+
+  /** Подраздел — от заголовка «Счета в веб-клиенте» до следующего заголовка того же или более высокого уровня. */
+  const accountsSection = (): string => {
+    const start = readme.search(/^#{2,4} .*Счета в веб-клиенте\s*$/m);
+    expect(start, 'в README нет заголовка о разделе «Счета» веб-клиента').toBeGreaterThanOrEqual(0);
+    const level = readme.slice(start).match(/^#+/)![0].length;
+    const rest = readme.slice(readme.indexOf('\n', start) + 1);
+    const next = rest.search(new RegExp(`^#{1,${level}} `, 'm'));
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+
+  it('Раздел о счетах в веб-клиенте', () => {
+    const section = accountsSection();
+
+    // Подраздел — один; перечень pages больше не называет «Счета» заглушкой.
+    expect(readme.match(/^### Счета в веб-клиенте\s*$/gm)).toHaveLength(1);
+    expect(readme).not.toContain('«Счета» (заглушка)');
+
+    // Что в разделе есть: создание, переименование и удаление владельцем, метки ролей, «Повторить».
+    expect(section).toContain('Создать счёт');
+    expect(section).toContain('управляет счётом только владелец');
+    expect(section).toContain('Ваш счёт');
+    expect(section).toContain('Общий счёт');
+    expect(section).toContain('Повторить');
+    // Чего в нём пока нет.
+    expect(section).toMatch(/совместный доступ/);
+    expect(section).toMatch(/пагинация, сортировка и поиск/);
+
+    // В структуре apps/web назван каталог раздела.
+    const fence = '```';
+    const start = readme.indexOf(`${fence}\napps/web\n`);
+    expect(start, 'в README нет блока структуры apps/web').toBeGreaterThanOrEqual(0);
+    const webTree = readme.slice(start + fence.length, readme.indexOf(fence, start + fence.length));
+    expect(webTree).toMatch(/accounts\/\s+# раздел «Счета»: список, форма, подтверждение удаления/);
+    expect(webTree).not.toContain('«Счета» (заглушка)');
+
+    // Каждая команда `pnpm <скрипт>`, названная в подразделе, объявлена в корневом package.json.
+    const scripts = readScripts('package.json');
+    const mentioned = [...section.matchAll(/pnpm ([a-z][\w:-]*)/g)].map((match) => match[1]!);
+    expect(mentioned).toEqual(expect.arrayContaining(['dev:api', 'dev:web']));
+    for (const name of mentioned) {
+      expect(scripts[name], `скрипт ${name}`).toBeDefined();
+    }
+  });
+});
+
 describe('Корневые скрипты', () => {
   const scripts = readScripts('package.json');
 

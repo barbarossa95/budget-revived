@@ -2,11 +2,11 @@ import { focusManager, useQuery } from '@tanstack/react-query';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { HealthDegradedResponse, HealthResponse } from '../shared/api/generated/model';
-import { SERVER_UNREACHABLE_MESSAGE } from '../shared/api/errors';
+import { SERVER_UNREACHABLE_MESSAGE, UNEXPECTED_RESPONSE_MESSAGE } from '../shared/api/errors';
 import { englishAssistiveText } from '../test/a11y';
 import { cssRule, mediaBlock, readFile } from '../test/css';
 import { renderApp } from '../test/render';
-import { HomePage, UNEXPECTED_RESPONSE_MESSAGE } from './HomePage';
+import { HomePage } from './HomePage';
 
 const healthy: HealthResponse = { status: 'ok', database: 'ok' };
 const degraded: HealthDegradedResponse = { status: 'degraded', database: 'unavailable' };

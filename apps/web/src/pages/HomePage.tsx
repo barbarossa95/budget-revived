@@ -5,15 +5,12 @@ import type { ReactNode } from 'react';
 import { PageTitle } from '../app/PageTitle';
 import { useGetHealth } from '../shared/api/generated';
 import type { HealthDegradedResponse } from '../shared/api/generated/model';
-import { getErrorMessage } from '../shared/api/errors';
+import { UNEXPECTED_RESPONSE_MESSAGE, getErrorMessage } from '../shared/api/errors';
 import type { ErrorType } from '../shared/api/mutator';
 
 const DEGRADED_MESSAGE = 'API отвечает, но база данных недоступна';
 const AVAILABLE_MESSAGE = 'API доступен';
 const CHECKING_MESSAGE = 'Проверяем связь с сервером…';
-
-/** Ответ 200 получен, но не соответствует контракту (тело пусто или иное): «доступен» показывать нельзя. */
-export const UNEXPECTED_RESPONSE_MESSAGE = 'Не удалось прочитать ответ сервера. Попробуйте позже.';
 
 /*
  * Значки antd подписаны по-английски для скринридеров (`aria-label="close-circle"`).

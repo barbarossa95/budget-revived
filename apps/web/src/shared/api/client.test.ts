@@ -1,4 +1,7 @@
 import {
+  deleteAccountsByAccountId,
+  getAccounts,
+  getGetAccountsQueryKey,
   getGetHealthQueryKey,
   getGetHealthUrl,
   getGetMeQueryKey,
@@ -7,14 +10,25 @@ import {
   getMe,
   getPostAuthDevUrl,
   getPostAuthTelegramUrl,
+  patchAccountsByAccountId,
+  postAccounts,
   postAuthDev,
   postAuthTelegram,
+  useDeleteAccountsByAccountId,
+  useGetAccounts,
   useGetHealth,
   useGetMe,
+  usePatchAccountsByAccountId,
+  usePostAccounts,
   usePostAuthDev,
   usePostAuthTelegram,
 } from './generated';
-import type { HealthResponse, TokenResponse, UserResponse } from './generated/model';
+import type {
+  AccountResponse,
+  HealthResponse,
+  TokenResponse,
+  UserResponse,
+} from './generated/model';
 
 const healthy: HealthResponse = { status: 'ok', database: 'ok' };
 
@@ -145,5 +159,55 @@ describe('сгенерированный клиент: операции вход
     expect(init?.method).toBe('GET');
     expect(result.data).toEqual<UserResponse>(user);
     expect(result.status).toBe(200);
+  });
+});
+
+describe('сгенерированный клиент: операции счетов', () => {
+  it('хуки операций счетов — функции; ключ списка — /api/accounts', () => {
+    expect(typeof useGetAccounts).toBe('function');
+    expect(typeof usePostAccounts).toBe('function');
+    expect(typeof usePatchAccountsByAccountId).toBe('function');
+    expect(typeof useDeleteAccountsByAccountId).toBe('function');
+    expect(getGetAccountsQueryKey()).toEqual(['/api/accounts']);
+  });
+
+  it('операции счетов идут по адресам контракта: GET и POST /api/accounts, PATCH и DELETE /api/accounts/<id>', async () => {
+    const account: AccountResponse = {
+      id: '0b4f1a2e-6c3d-4e5f-8a7b-9c0d1e2f3a4b',
+      name: 'Наличные',
+      role: 'owner',
+      created_at: '2026-12-01T10:00:00Z',
+    };
+    const listResponse = () =>
+      new Response(JSON.stringify([account]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    const listFetch = stubFetch().mockResolvedValue(listResponse());
+    const list = await getAccounts();
+    expect(listFetch.mock.calls[0]?.[0]).toBe('/api/accounts');
+    expect(listFetch.mock.calls[0]?.[1]?.method).toBe('GET');
+    expect(list.data).toEqual<AccountResponse[]>([account]);
+    expect(list.status).toBe(200);
+    expect(list.headers.get('content-type')).toBe('application/json');
+
+    const createFetch = stubFetch().mockResolvedValue(jsonResponse(account, 201));
+    await postAccounts({ name: 'Наличные' });
+    const [createUrl, createInit] = createFetch.mock.calls[0] ?? [];
+    expect(createUrl).toBe('/api/accounts');
+    expect(createInit?.method).toBe('POST');
+    expect(new Headers(createInit?.headers).get('content-type')).toBe('application/json');
+    expect(createInit?.body).toBe(JSON.stringify({ name: 'Наличные' }));
+
+    const renameFetch = stubFetch().mockResolvedValue(jsonResponse(account, 200));
+    await patchAccountsByAccountId(account.id, { name: 'Карта' });
+    expect(renameFetch.mock.calls[0]?.[0]).toBe(`/api/accounts/${account.id}`);
+    expect(renameFetch.mock.calls[0]?.[1]?.method).toBe('PATCH');
+
+    const deleteFetch = stubFetch().mockResolvedValue(new Response(null, { status: 204 }));
+    await deleteAccountsByAccountId(account.id);
+    expect(deleteFetch.mock.calls[0]?.[0]).toBe(`/api/accounts/${account.id}`);
+    expect(deleteFetch.mock.calls[0]?.[1]?.method).toBe('DELETE');
   });
 });

@@ -6,6 +6,7 @@ import { App } from '../App';
 import type { TokenResponse } from '../../shared/api/generated/model';
 import { SERVER_UNREACHABLE_MESSAGE } from '../../shared/api/errors';
 import { tokenStorage } from '../../shared/auth/tokenStorage';
+import { accountsResponse } from '../../test/accounts';
 import { englishAssistiveText } from '../../test/a11y';
 import {
   IVAN,
@@ -76,7 +77,9 @@ const expectNoAppScreens = () => {
   expect(screen.queryByRole('link', { name: 'Главная' })).not.toBeInTheDocument();
   expect(screen.queryByRole('link', { name: 'Счета' })).not.toBeInTheDocument();
   expect(screen.queryByRole('heading', { level: 1, name: 'Счета' })).not.toBeInTheDocument();
-  expect(screen.queryByText('Здесь будет список счетов.')).not.toBeInTheDocument();
+  // Признаки раздела «Счета»: кнопка создания и состояния списка.
+  expect(screen.queryByRole('button', { name: 'Создать счёт' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Загружаем счета…')).not.toBeInTheDocument();
 };
 
 afterEach(() => {
@@ -103,7 +106,12 @@ describe('форма входа для разработки', () => {
   });
 
   it('Идентификатор 42 и имя «Тест»: POST /api/auth/dev с телом и без Authorization; токен сохранён, открыт раздел «Счета» на /accounts', async () => {
-    const fetchMock = stubFetch(jsonResponse(TOKEN, 200), jsonResponse(IVAN, 200));
+    // После входа раздел «Счета» запрашивает список счетов — третий запрос.
+    const fetchMock = stubFetch(
+      jsonResponse(TOKEN, 200),
+      jsonResponse(IVAN, 200),
+      accountsResponse([]),
+    );
     renderDevApp();
     const user = userEvent.setup();
 
@@ -122,8 +130,11 @@ describe('форма входа для разработки', () => {
 
     expect(storedToken()).toBe('t1');
     expect(address()).toHaveTextContent('/accounts');
-    expect(requestedUrls(fetchMock)).toEqual([DEV, ME]);
+    expect(requestedUrls(fetchMock)).toEqual([DEV, ME, '/api/accounts']);
     expect(authorizationOf(requestsTo(fetchMock, ME)[0]?.[1])).toBe('Bearer t1');
+    // Уведомления об ошибке после входа нет: раздел получил ответ списка.
+    expect(await screen.findByText('Счетов пока нет.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('Введён только идентификатор 42: тело запроса равно {"telegram_id": 42}', async () => {
@@ -238,10 +249,12 @@ describe('форма входа для разработки', () => {
   });
 
   it('После отказа повторная отправка убирает сообщение и завершается входом', async () => {
+    // Четвёртый ответ — список счетов раздела, открывшегося после входа (уведомления об ошибке нет).
     const fetchMock = stubFetch(
       jsonResponse({ detail: 'Not Found' }, 404),
       jsonResponse(TOKEN, 200),
       jsonResponse(IVAN, 200),
+      accountsResponse([]),
     );
     renderDevApp();
     const user = userEvent.setup();
@@ -256,6 +269,8 @@ describe('форма входа для разработки', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(requestsTo(fetchMock, DEV)).toHaveLength(2);
     expect(storedToken()).toBe('t1');
+    expect(await screen.findByText('Счетов пока нет.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('Двойной клик во время запроса: один запрос, кнопка заблокирована', async () => {
@@ -291,7 +306,7 @@ describe('форма входа для разработки', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('QuotaExceededError');
     });
-    stubFetch(jsonResponse(TOKEN, 200), jsonResponse(IVAN, 200));
+    stubFetch(jsonResponse(TOKEN, 200), jsonResponse(IVAN, 200), accountsResponse([]));
     renderDevApp();
     const user = userEvent.setup();
 
@@ -300,6 +315,8 @@ describe('форма входа для разработки', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Счета' })).toBeInTheDocument();
     expect(screen.queryByText('Что-то пошло не так')).not.toBeInTheDocument();
+    expect(await screen.findByText('Счетов пока нет.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     // Токен действует из памяти до перезагрузки.
     expect(tokenStorage.get()).toBe('t1');
     tokenStorage.clear();

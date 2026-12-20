@@ -210,3 +210,77 @@ body {
 .app-nav__item--active {
   color: var(--app-nav-active-color);
 }
+
+/*
+ * Раздел «Счета»: список счетов. Строка — имя с меткой роли слева и два действия справа;
+ * цель касания каждого действия не меньше 44×44 px. Длинное имя переносится и не выталкивает
+ * действия за край экрана шириной 320 px. Размеры здесь — те же, что у пунктов навигации.
+ */
+.accounts-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.accounts-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 0;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+/* Блок текста сжимается и переносится; блок действий — нет. */
+.accounts-row__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.accounts-row__name {
+  display: block;
+  color: rgba(0, 0, 0, 0.88);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+/* Метка роли — под именем; текстовая: цвет без текста ничего не говорит скринридеру. */
+.accounts-row__role {
+  display: inline-block;
+  margin-top: 2px;
+}
+
+.accounts-row__actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+/* Действие строки (значок): цель касания не меньше 44×44 px. */
+.accounts-row__action {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* Кнопка создания — в конце содержимого раздела, в зоне большого пальца. */
+.accounts-create {
+  margin-top: 16px;
+}
+
+/* Кнопки диалоговых окон раздела: в ряд, обе растягиваются — широкие цели. */
+.accounts-dialog__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.accounts-dialog__actions > .ant-btn {
+  flex: 1;
+}
+
+/* Каждая кнопка окна — не ниже 44 px. */
+.accounts-dialog__button {
+  min-height: 44px;
+}
