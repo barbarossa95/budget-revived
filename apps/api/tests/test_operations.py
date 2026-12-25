@@ -42,12 +42,6 @@ NOT_JSON = b'{"amount": "1234.56'
 JSON_CONTENT_TYPE = {"Content-Type": "application/json"}
 
 
-async def headers_of(app: FastAPI, user_id: uuid.UUID | None = None) -> dict[str, str]:
-    """Заголовки действительного запроса от нового (или заданного) пользователя."""
-    owner_id = user_id if user_id is not None else await make_user(app)
-    return bearer_headers(token_for(owner_id))
-
-
 def new_operation(**overrides: Any) -> dict[str, Any]:
     """Корректное тело создания: расход «1234.56» 20 декабря 2026, группа «Куплено»."""
     body: dict[str, Any] = {
@@ -425,7 +419,7 @@ async def test_dated_groups_require_a_date(app: FastAPI, client: httpx.AsyncClie
     purchased = await create_operation(client, account_id, headers, body=undated)
 
     assert purchased.status_code == 422, purchased.text
-    assert all(error["loc"] == ["body"] for error in validation_errors(purchased))
+    assert [error["loc"] for error in validation_errors(purchased)] == [["body"]]
     assert await operation_count(app, account_id) == 0
 
     candidate = await create_operation(
@@ -622,7 +616,7 @@ async def test_transition_moves_candidate_forward_and_rejects_other_moves(
     assert (through.status_code, through.json()) == (422, INVALID_TRANSITION_BODY)
     assert (back.status_code, back.json()) == (422, INVALID_TRANSITION_BODY)
     assert unknown_target.status_code == 422
-    assert all(error["loc"] == ["body", "to"] for error in validation_errors(unknown_target))
+    assert [error["loc"] for error in validation_errors(unknown_target)] == [["body", "to"]]
     # Успешный переход сохранён; недопустимые переходы ничего не изменили.
     assert await stored_operation(app, candidate_id) == (
         100,

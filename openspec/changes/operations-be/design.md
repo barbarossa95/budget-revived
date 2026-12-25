@@ -138,7 +138,7 @@ class Operation(Base):
 | `OperationCreateRequest` | `amount: str`, `type: OperationType`, `description: str \| None = None`, `date: datetime.date \| None = None`, `group: OperationGroup` | `extra="ignore"` явно; сумма — решение 3, дата — решение 4, описание — ниже; модельный валидатор «датированным группам нужна дата» |
 | `OperationUpdateRequest` | `amount`, `type`, `group` — `Annotated[<тип>, SkipJsonSchema[None]]` с умолчанием `None`; `description`, `date` — как при создании | те же валидаторы полей; `null` для `amount`, `type`, `group` отвергается типом поля (422 по расположению поля), в схеме эти поля не допускают `null`; «поля нет» и `null` для `description` и `date` различаются по `model_fields_set` |
 | `OperationTransitionRequest` | `to: Literal["planned", "purchased"]` | `extra="ignore"` явно; иная цель — стандартный 422 по `["body", "to"]` |
-| `OperationResponse` | `id: UUID`, `amount: str`, `type`, `description: str \| None`, `date: datetime.date \| None`, `group: OperationGroup`, `created_at: datetime` | все обязательные, кроме `description` и `date`; `amount` — с шаблоном суммы |
+| `OperationResponse` | `id: UUID`, `amount: str`, `type`, `description: str \| None`, `date: datetime.date \| None`, `group: OperationGroup`, `created_at: datetime` | все семь полей обязательные — сервер всегда возвращает каждое, — а `description` и `date` допускают `null`; `amount` — с шаблоном суммы |
 | `OperationListResponse(RootModel[list[OperationResponse]])` | — | «Операции счёта: по убыванию даты, без даты — в конце.» |
 | `AccountBalancesResponse` | `balance: str`, `projected_balance: str` | оба обязательные, с `BALANCE_PATTERN` |
 
@@ -309,3 +309,4 @@ FROM operations WHERE account_id = :account_id AND <видимый счёт>
 - Нужна ли настройка часового пояса для «сегодня» — решится, если сервер будет работать вне зоны семьи (`APP_TIMEZONE`; контракт не меняется).
 - Литерал `NaN` в теле запроса даёт 500 на всех маршрутах с телом — исправление обработчика ошибок валидации в `app/main.py` заслуживает отдельного небольшого изменения; на это изменение не влияет.
 - Показывать ли автора операции (`created_by`) в ответах и на экране — решается в `operations-fe`; сейчас поле только хранится.
+- Разделители строк U+2028 и U+2029 (категории Unicode `Zl` и `Zp`, а не `Cc`) не считаются управляющими символами и проходят в описании операции и в имени счёта — правило текста общее (`app/schemas/text.py`, найдено ревью). Ужесточение меняет поведение способности `accounts` и заслуживает отдельного небольшого изменения; на это изменение не влияет.
