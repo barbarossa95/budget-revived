@@ -1,7 +1,7 @@
-"""Тесты отказа базы данных на маршрутах входа, `/api/me`, `/api/accounts` и присоединения
-по приглашению: клиент получает общий 500, а журнал и трейсбек сервера — только класс
-ошибки, без параметров SQL (имени пользователя, идентификатора Telegram, идентификатора
-пользователя в базе, токена приглашения)."""
+"""Тесты отказа базы данных на маршрутах входа, `/api/me`, `/api/accounts`, присоединения
+по приглашению и операций счёта: клиент получает общий 500, а журнал и трейсбек сервера —
+только класс ошибки, без параметров SQL (имени пользователя, идентификатора Telegram,
+идентификатора пользователя в базе, токена приглашения, идентификаторов счёта)."""
 
 import logging
 import traceback
@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from app.api.auth import UserWriteError
 from app.core.config import DEV_JWT_SECRET, TEST_JWT_SECRET
 from app.main import INTERNAL_SERVER_ERROR_DETAIL, create_app
+from app.models.account import Account
 from app.models.account_invite import generate_invite_token, hash_invite_token
 from app.models.user import upsert_user
 from tests.helpers import (
@@ -28,6 +29,7 @@ from tests.helpers import (
     running,
     sqlite_url,
 )
+from tests.operations import operations_path
 from tests.telegram import bearer_headers, make_init_data, make_token, now, unique_telegram_id
 
 TELEGRAM_PATH = "/api/auth/telegram"
@@ -270,4 +272,54 @@ async def test_join_on_database_without_invites_table_logs_no_token(
         assert secret not in log
         assert secret not in response.text
     for internal in (str(user_id), user_id.hex, "[parameters:", NAME, LAST_NAME):
+        assert internal not in log, internal
+
+
+async def test_operations_on_database_without_operations_table_log_no_statement_parameters(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Сценарий «Таблица операций недоступна» (требование «Сбой базы не раскрывает данные
+    операций»): база доведена только до ревизии совместного доступа — реальный случай, когда
+    существующая база разработки не доведена до новой миграции. Список операций счёта с
+    действительным токеном отвечает общим 500, а в журнале есть класс ошибки и отметка о
+    скрытых параметрах, но нет значений параметров оператора — идентификатора пользователя, —
+    токена, ключей и имён. (Идентификатор счёта — часть адреса запроса; адрес общий обработчик
+    и журнал доступа записывают для любого маршрута.)"""
+    url = sqlite_url(tmp_path / "sharing-only" / "app.db")
+    assert run_alembic(url, "upgrade", "64e64c716a22").returncode == 0
+    app = create_app(make_test_settings(database_url=url))
+    async with running(app):
+        async with app_session(app) as session:
+            user_id = await upsert_user(
+                session, telegram_id=unique_telegram_id(), name=f"{NAME} {LAST_NAME}"
+            )
+            account = Account(name="Семейный", owner_id=user_id)
+            session.add(account)
+            await session.commit()
+            account_id = account.id
+        token = make_token(str(user_id), issued_at=now(), lifetime=3600)
+        with caplog.at_level(logging.DEBUG, logger="app"):
+            async with client_of(app, raise_app_exceptions=False) as client:
+                response = await client.get(
+                    operations_path(account_id), headers=bearer_headers(token)
+                )
+
+    assert response.status_code == 500
+    assert response.json() == INTERNAL_SERVER_ERROR_BODY
+    log = rendered_log(caplog)
+    # Причина видна — классом ошибки и текстом оператора без значений: таблицы нет.
+    assert "OperationalError" in log
+    assert "no such table: operations" in log
+    assert "[SQL parameters hidden due to hide_parameters=True]" in log
+    for internal in (
+        token,
+        str(user_id),
+        user_id.hex,
+        "[parameters:",
+        NAME,
+        LAST_NAME,
+        "Семейный",
+        TEST_JWT_SECRET,
+        DEV_JWT_SECRET,
+    ):
         assert internal not in log, internal

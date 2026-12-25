@@ -44,7 +44,8 @@ async def test_non_finite_constants_in_body_get_the_standard_422(api: Api) -> No
         rejected = [
             await client.request(
                 method.upper(),
-                path.format(account_id=uuid.uuid4()),
+                # Оба параметра пути контракта: `{account_id}` и `{operation_id}`.
+                path.format(account_id=uuid.uuid4(), operation_id=uuid.uuid4()),
                 content=NAN_BODY,
                 headers=JSON_CONTENT_TYPE,
             )

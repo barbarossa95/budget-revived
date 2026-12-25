@@ -31,6 +31,7 @@ from app.core.openapi import export_openapi as export_contract
 from app.core.request_limits import REQUEST_TOO_LARGE_DETAIL
 from app.core.security import MAX_TELEGRAM_ID
 from app.main import APP_TITLE, create_app
+from app.schemas.operations import AMOUNT_PATTERN, BALANCE_PATTERN
 from tests.helpers import child_environment, make_test_settings
 
 
@@ -90,6 +91,12 @@ def test_all_operation_ids_are_unique() -> None:
         "getAccountsByAccountIdMembers",
         "deleteAccountsByAccountIdMembersByUserId",
         "postInvitesJoin",
+        "getAccountsByAccountIdOperations",
+        "postAccountsByAccountIdOperations",
+        "getAccountsByAccountIdBalances",
+        "patchOperationsByOperationId",
+        "deleteOperationsByOperationId",
+        "postOperationsByOperationIdTransition",
     ]
     assert len(set(identifiers)) == len(identifiers)
 
@@ -465,13 +472,19 @@ def test_security_scheme_is_declared_once_and_only_for_protected_routes() -> Non
         "postAccounts",
         "deleteAccountsByAccountId",
         "patchAccountsByAccountId",
+        "getAccountsByAccountIdBalances",
         "getAccountsByAccountIdInvites",
         "postAccountsByAccountIdInvites",
         "deleteAccountsByAccountIdInvitesByInviteId",
         "getAccountsByAccountIdMembers",
         "deleteAccountsByAccountIdMembersByUserId",
+        "getAccountsByAccountIdOperations",
+        "postAccountsByAccountIdOperations",
         "postInvitesJoin",
         "getMe",
+        "deleteOperationsByOperationId",
+        "patchOperationsByOperationId",
+        "postOperationsByOperationIdTransition",
     ]
     assert "security" not in operation_of(contract, "/api/health", "get")
 
@@ -903,6 +916,214 @@ def test_contract_contains_sharing_schemas() -> None:
         "array",
         {"$ref": "#/components/schemas/MemberResponse"},
     )
+
+
+# --- Контракт операций и балансов: сценарии требований «Контракт содержит маршруты операций»
+# и «Контракт содержит маршрут балансов» ---
+
+OPERATIONS_LIST_PATH = "/api/accounts/{account_id}/operations"
+OPERATIONS_ITEM_PATH = "/api/operations/{operation_id}"
+TRANSITION_PATH = "/api/operations/{operation_id}/transition"
+BALANCES_PATH = "/api/accounts/{account_id}/balances"
+OPERATION_GROUPS = ["purchased", "planned", "candidate"]
+
+# «Путь, метод, operationId, схема тела или `None`, код успеха, схема успеха или `None`,
+# параметры пути» — в порядке регистрации маршрутов.
+OPERATION_ROUTES = [
+    (
+        OPERATIONS_LIST_PATH,
+        "get",
+        "getAccountsByAccountIdOperations",
+        None,
+        "200",
+        "OperationListResponse",
+        ["account_id"],
+    ),
+    (
+        OPERATIONS_LIST_PATH,
+        "post",
+        "postAccountsByAccountIdOperations",
+        "OperationCreateRequest",
+        "201",
+        "OperationResponse",
+        ["account_id"],
+    ),
+    (
+        BALANCES_PATH,
+        "get",
+        "getAccountsByAccountIdBalances",
+        None,
+        "200",
+        "AccountBalancesResponse",
+        ["account_id"],
+    ),
+    (
+        OPERATIONS_ITEM_PATH,
+        "patch",
+        "patchOperationsByOperationId",
+        "OperationUpdateRequest",
+        "200",
+        "OperationResponse",
+        ["operation_id"],
+    ),
+    (
+        OPERATIONS_ITEM_PATH,
+        "delete",
+        "deleteOperationsByOperationId",
+        None,
+        "204",
+        None,
+        ["operation_id"],
+    ),
+    (
+        TRANSITION_PATH,
+        "post",
+        "postOperationsByOperationIdTransition",
+        "OperationTransitionRequest",
+        "200",
+        "OperationResponse",
+        ["operation_id"],
+    ),
+]
+
+# «operationId → точный набор кодов ответов»: успех, штатный 422 и только запланированные
+# ошибки (401 — везде, 404 — везде, 413 — у операций с телом).
+OPERATION_RESPONSE_CODES = {
+    "getAccountsByAccountIdOperations": {"200", "401", "404", "422"},
+    "postAccountsByAccountIdOperations": {"201", "401", "404", "413", "422"},
+    "getAccountsByAccountIdBalances": {"200", "401", "404", "422"},
+    "patchOperationsByOperationId": {"200", "401", "404", "413", "422"},
+    "deleteOperationsByOperationId": {"204", "401", "404", "422"},
+    "postOperationsByOperationIdTransition": {"200", "401", "404", "413", "422"},
+}
+# Операции, чей 422 бывает двух форм — стандартный список и строка проекта.
+OPERATIONS_WITH_BUSINESS_422 = {
+    "patchOperationsByOperationId",
+    "postOperationsByOperationIdTransition",
+}
+RESPONSE_FIELDS = {"id", "amount", "type", "description", "date", "group", "created_at"}
+
+
+def nullable(property_schema: dict[str, Any]) -> bool:
+    """Допускает ли поле значение `null`."""
+    return {"type": "null"} in property_schema.get("anyOf", [])
+
+
+def test_contract_contains_operation_routes() -> None:
+    """Сценарии «Файл контракта актуален», «Схемы операций», «Коды ответов операций» и
+    «Схема балансов»: шесть операций с заданными `operationId`, параметрами пути в формате
+    UUID и кодами успеха с именованными схемами (удаление — 204 без `content`); у списка —
+    необязательный параметр запроса `group` с тремя значениями; набор кодов каждой операции
+    точный, ошибки кроме 422 описаны моделью ошибки проекта; схема безопасности `HTTPBearer`
+    у каждой; `amount` — с шаблоном суммы, `date` — с форматом даты; в теле изменения
+    `amount`, `type` и `group` необязательны и не допускают `null`, а `description` и `date`
+    допускают; балансы — обязательные строки с шаблоном со знаком; `to` — два значения."""
+    contract = committed_contract()
+
+    for (
+        path,
+        method,
+        operation_id,
+        body,
+        success_code,
+        success_schema,
+        parameters,
+    ) in OPERATION_ROUTES:
+        operation = operation_of(contract, path, method)
+        assert operation["operationId"] == operation_id
+        assert operation["security"] == ACCOUNT_SECURITY, operation_id
+        declared = operation.get("parameters", [])
+        path_parameters = [parameter for parameter in declared if parameter["in"] == "path"]
+        assert [parameter["name"] for parameter in path_parameters] == parameters, operation_id
+        for parameter in path_parameters:
+            assert (
+                parameter["required"],
+                parameter["schema"]["type"],
+                parameter["schema"]["format"],
+            ) == (True, "string", "uuid"), (operation_id, parameter)
+        if body is None:
+            assert "requestBody" not in operation, operation_id
+        else:
+            assert operation["requestBody"]["required"] is True, operation_id
+            assert json_schema_of(operation["requestBody"]) == {
+                "$ref": f"#/components/schemas/{body}"
+            }, operation_id
+        success = operation["responses"][success_code]
+        if success_schema is None:
+            assert success == {"description": "Successful Response"}, operation_id
+        else:
+            assert json_schema_of(success) == {"$ref": f"#/components/schemas/{success_schema}"}, (
+                operation_id
+            )
+        assert set(operation["responses"]) == OPERATION_RESPONSE_CODES[operation_id], operation_id
+        for code, response in operation["responses"].items():
+            if code not in (success_code, "422"):
+                assert json_schema_of(response) == ERROR_SCHEMA, (operation_id, code)
+                assert response["description"], (operation_id, code)
+
+    (group,) = [
+        parameter
+        for parameter in operation_of(contract, OPERATIONS_LIST_PATH, "get")["parameters"]
+        if parameter["in"] == "query"
+    ]
+    assert (group["name"], group["required"]) == ("group", False)
+    assert group["schema"]["anyOf"][0]["enum"] == OPERATION_GROUPS
+    assert nullable(group["schema"])
+
+    create = schema_of(contract, "OperationCreateRequest")
+    assert create["required"] == ["amount", "type", "group"]
+    assert create["properties"]["amount"]["pattern"] == AMOUNT_PATTERN
+    assert create["properties"]["type"]["enum"] == ["income", "expense"]
+    assert create["properties"]["group"]["enum"] == OPERATION_GROUPS
+
+    response = schema_of(contract, "OperationResponse")
+    assert set(response["required"]) == RESPONSE_FIELDS == set(response["properties"])
+    assert response["properties"]["amount"]["pattern"] == AMOUNT_PATTERN
+    assert response["properties"]["date"]["anyOf"][0]["format"] == "date"
+    assert schema_of(contract, "OperationListResponse")["items"] == {
+        "$ref": "#/components/schemas/OperationResponse"
+    }
+
+    update = schema_of(contract, "OperationUpdateRequest")
+    assert not update.get("required")
+    assert {name: nullable(item) for name, item in update["properties"].items()} == {
+        "amount": False,
+        "type": False,
+        "description": True,
+        "date": True,
+        "group": False,
+    }
+    assert update["properties"]["amount"]["pattern"] == AMOUNT_PATTERN
+
+    balances = schema_of(contract, "AccountBalancesResponse")
+    assert balances["required"] == ["balance", "projected_balance"]
+    assert set(balances["properties"]) == {"balance", "projected_balance"}
+    for name in ("balance", "projected_balance"):
+        assert balances["properties"][name]["pattern"] == BALANCE_PATTERN, name
+
+    transition = schema_of(contract, "OperationTransitionRequest")
+    assert transition["required"] == ["to"]
+    assert transition["properties"]["to"]["enum"] == ["planned", "purchased"]
+
+
+def test_patch_and_transition_document_both_forms_of_422() -> None:
+    """Сценарий «Коды ответов операций»: ответ 422 изменения и перехода бывает двух форм и
+    описан `anyOf` ровно из двух ссылок — на `HTTPValidationError` и `ErrorResponse` — с
+    непустым описанием; у остальных четырёх операций 422 — стандартная ссылка; служебных
+    схем вида `Response …` в контракте нет."""
+    contract = committed_contract()
+
+    for path, method, operation_id, *_ in OPERATION_ROUTES:
+        response_422 = operation_of(contract, path, method)["responses"]["422"]
+        if operation_id in OPERATIONS_WITH_BUSINESS_422:
+            assert json_schema_of(response_422) == {
+                "anyOf": [HTTP_VALIDATION_SCHEMA, ERROR_SCHEMA]
+            }, operation_id
+            assert response_422["description"], operation_id
+        else:
+            assert json_schema_of(response_422) == HTTP_VALIDATION_SCHEMA, operation_id
+    assert not [name for name in contract["components"]["schemas"] if name.startswith("Probe")]
+    assert '"title": "Response ' not in json.dumps(contract, ensure_ascii=False)
 
 
 class ProbeCreateRequest(BaseModel):

@@ -1,6 +1,29 @@
 {
   "components": {
     "schemas": {
+      "AccountBalancesResponse": {
+        "description": "Итоги счёта в минорных единицах — десятичными строками с двумя знаками.",
+        "properties": {
+          "balance": {
+            "description": "Баланс: доходы минус расходы по купленным операциям. Отрицательный — со знаком `-`.",
+            "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+            "title": "Balance",
+            "type": "string"
+          },
+          "projected_balance": {
+            "description": "Прогноз: `balance` плюс доходы минус расходы по запланированным операциям. Кандидаты не учитываются.",
+            "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+            "title": "Projected Balance",
+            "type": "string"
+          }
+        },
+        "required": [
+          "balance",
+          "projected_balance"
+        ],
+        "title": "AccountBalancesResponse",
+        "type": "object"
+      },
       "AccountListResponse": {
         "description": "Счета, доступные пользователю, в порядке создания.",
         "items": {
@@ -299,6 +322,232 @@
           "joined_at"
         ],
         "title": "MemberResponse",
+        "type": "object"
+      },
+      "OperationCreateRequest": {
+        "description": "Тело создания операции: сумма, тип, группа и необязательные описание и дата.",
+        "properties": {
+          "amount": {
+            "description": "Сумма: строка из 1–8 цифр, точки и ровно двух цифр («1234.56»), больше нуля. Число JSON не принимается.",
+            "pattern": "^[0-9]{1,8}\\.[0-9]{2}$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Календарная дата `ГГГГ-ММ-ДД`. Обязательна для групп «Куплено» и «Запланировано»; для «Кандидат» может быть `null`.",
+            "title": "Date"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Описание — до 255 символов, в одну строку. Пробелы по краям отбрасываются; `null` и пустая строка означают «без описания».",
+            "title": "Description"
+          },
+          "group": {
+            "description": "Группа: `purchased` — «Куплено» (считается в балансе), `planned` — «Запланировано» (считается в прогнозе), `candidate` — «Кандидат» (не считается).",
+            "enum": [
+              "purchased",
+              "planned",
+              "candidate"
+            ],
+            "title": "Group",
+            "type": "string"
+          },
+          "type": {
+            "description": "Тип операции: `income` — доход, `expense` — расход.",
+            "enum": [
+              "income",
+              "expense"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "type",
+          "group"
+        ],
+        "title": "OperationCreateRequest",
+        "type": "object"
+      },
+      "OperationListResponse": {
+        "description": "Операции счёта: по убыванию даты, при равной дате — по убыванию времени создания,\nбез даты — в конце.",
+        "items": {
+          "$ref": "#/components/schemas/OperationResponse"
+        },
+        "title": "OperationListResponse",
+        "type": "array"
+      },
+      "OperationResponse": {
+        "description": "Операция в теле ответа — элемент списка, ответ создания, изменения и перехода.",
+        "properties": {
+          "amount": {
+            "description": "Сумма — каноническая строка с двумя знаками («1234.56», без ведущих нулей). Знак задаёт тип: расход уменьшает баланс, доход увеличивает.",
+            "pattern": "^[0-9]{1,8}\\.[0-9]{2}$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Момент создания операции (ISO 8601, UTC); не меняется.",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Календарная дата операции `ГГГГ-ММ-ДД`; `null` — только у «Кандидат».",
+            "title": "Date"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Описание; `null` — без описания.",
+            "title": "Description"
+          },
+          "group": {
+            "description": "Группа: `purchased` — «Куплено» (считается в балансе), `planned` — «Запланировано» (считается в прогнозе), `candidate` — «Кандидат» (не считается).",
+            "enum": [
+              "purchased",
+              "planned",
+              "candidate"
+            ],
+            "title": "Group",
+            "type": "string"
+          },
+          "id": {
+            "description": "Идентификатор операции (UUID).",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "description": "Тип операции: `income` — доход, `expense` — расход.",
+            "enum": [
+              "income",
+              "expense"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "amount",
+          "type",
+          "description",
+          "date",
+          "group",
+          "created_at"
+        ],
+        "title": "OperationResponse",
+        "type": "object"
+      },
+      "OperationTransitionRequest": {
+        "description": "Тело перехода между группами: только цель.",
+        "properties": {
+          "to": {
+            "description": "Цель перехода: `planned` — из «Кандидат» в «Запланировано», `purchased` — из «Запланировано» в «Куплено». Иной переход — 422.",
+            "enum": [
+              "planned",
+              "purchased"
+            ],
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "to"
+        ],
+        "title": "OperationTransitionRequest",
+        "type": "object"
+      },
+      "OperationUpdateRequest": {
+        "description": "Тело изменения операции: только перечисленные поля; отсутствующее поле не меняется.",
+        "properties": {
+          "amount": {
+            "description": "Новая сумма: строка из 1–8 цифр, точки и ровно двух цифр («1234.56»), больше нуля. Опустите поле, чтобы не менять сумму; пустое значение отвергается.",
+            "pattern": "^[0-9]{1,8}\\.[0-9]{2}$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Новая календарная дата `ГГГГ-ММ-ДД`; `null` очищает дату. Для групп «Куплено» и «Запланировано» очистка даты — 422.",
+            "title": "Date"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Новое описание — до 255 символов, в одну строку; `null` и пустая строка очищают описание.",
+            "title": "Description"
+          },
+          "group": {
+            "description": "Новая группа: `purchased` — «Куплено», `planned` — «Запланировано», `candidate` — «Кандидат». Опустите поле, чтобы не менять группу; пустое значение отвергается.",
+            "enum": [
+              "purchased",
+              "planned",
+              "candidate"
+            ],
+            "title": "Group",
+            "type": "string"
+          },
+          "type": {
+            "description": "Новый тип: `income` — доход, `expense` — расход. Опустите поле, чтобы не менять тип; пустое значение отвергается.",
+            "enum": [
+              "income",
+              "expense"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "title": "OperationUpdateRequest",
         "type": "object"
       },
       "TelegramLoginRequest": {
@@ -683,6 +932,72 @@
           }
         ],
         "summary": "Переименование счёта"
+      }
+    },
+    "/api/accounts/{account_id}/balances": {
+      "get": {
+        "description": "Баланс и прогноз счёта, доступного пользователю (владельцу или участнику).\n\n`balance` — доходы минус расходы по купленным операциям; `projected_balance` —\n`balance` плюс доходы минус расходы по запланированным. Кандидаты не считаются. Суммы —\nдесятичные строки с двумя знаками, отрицательные — со знаком `-`.",
+        "operationId": "getAccountsByAccountIdBalances",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountBalancesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт не существует или недоступен пользователю"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Баланс и прогноз счёта"
       }
     },
     "/api/accounts/{account_id}/invites": {
@@ -1076,6 +1391,179 @@
         "summary": "Удаление участника"
       }
     },
+    "/api/accounts/{account_id}/operations": {
+      "get": {
+        "description": "Операции счёта, доступного пользователю (владельцу или участнику), — по убыванию\nдаты, при равной дате — по убыванию времени создания; операции без даты — в конце.\nНеобязательный параметр `group` оставляет только операции одной группы.",
+        "operationId": "getAccountsByAccountIdOperations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Необязательный фильтр по группе: `purchased`, `planned` или `candidate`.",
+            "in": "query",
+            "name": "group",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "purchased",
+                    "planned",
+                    "candidate"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Необязательный фильтр по группе: `purchased`, `planned` или `candidate`.",
+              "title": "Group"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт не существует или недоступен пользователю"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Операции счёта"
+      },
+      "post": {
+        "description": "Создаёт операцию в счёте, доступном пользователю (владельцу или участнику).\n\nСумма — строка с двумя знаками («1234.56»), больше нуля; число JSON — 422. Дата —\nкалендарная, `ГГГГ-ММ-ДД`: для групп «Куплено» и «Запланировано» обязательна, «Кандидат»\nможет быть без даты. Описание — до 255 символов в одну строку: пробелы по краям\nотбрасываются, пустое описание — «без описания». Посторонние поля тела отбрасываются:\nсчёт задаётся путём, идентификатор, автора и метки назначает сервер.",
+        "operationId": "postAccountsByAccountIdOperations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperationCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Счёт не существует или недоступен пользователю"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Тело запроса превышает 64 КиБ"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Создание операции"
+      }
+    },
     "/api/auth/dev": {
       "post": {
         "description": "Заглушка входа без Telegram для локальной разработки: создаёт или обновляет пользователя с заданным `telegram_id` и выдаёт токен доступа — в той же форме, что и `POST /api/auth/telegram`. Отвечает 404, пока одновременно не заданы `APP_ENV=dev` и `DEV_AUTH_ENABLED=true`.",
@@ -1339,6 +1827,249 @@
           }
         ],
         "summary": "Текущий пользователь"
+      }
+    },
+    "/api/operations/{operation_id}": {
+      "delete": {
+        "description": "Удаляет операцию счёта, доступного пользователю (владельцу или участнику).\n\nОперация, которой нет, которая недоступна пользователю или уже удалена, — 404.",
+        "operationId": "deleteOperationsByOperationId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Операция не существует или недоступен пользователю"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Удаление операции"
+      },
+      "patch": {
+        "description": "Изменяет только перечисленные в теле поля операции счёта, доступного пользователю\n(владельцу или участнику), — включая группу.\n\nОтсутствующее в теле поле не меняется; `null` для `description` или `date` очищает\nзначение, а для `amount`, `type` или `group` — 422. Тело без полей — 200 без изменений.\nОперация не может остаться в группах «Куплено» или «Запланировано» без даты — 422.",
+        "operationId": "patchOperationsByOperationId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperationUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Операция не существует или недоступен пользователю"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Тело запроса превышает 64 КиБ"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HTTPValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Ошибка валидации запроса либо операция в группах «Куплено» и «Запланировано» без даты"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Изменение операции"
+      }
+    },
+    "/api/operations/{operation_id}/transition": {
+      "post": {
+        "description": "Переводит операцию счёта, доступного пользователю (владельцу или участнику), в\nследующую группу.\n\nПереходы только вперёд: «Кандидат» → «Запланировано» (кандидату без даты ставится\nсегодняшняя дата сервера) и «Запланировано» → «Куплено» (дата сохраняется). Иной\nпереход, в том числе назад, — 422; назад группа меняется обычным изменением.",
+        "operationId": "postOperationsByOperationIdTransition",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperationTransitionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Недействительный или просроченный токен"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Операция не существует или недоступен пользователю"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Тело запроса превышает 64 КиБ"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HTTPValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Ошибка валидации запроса либо недопустимый переход между группами"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Переход между группами"
       }
     }
   }

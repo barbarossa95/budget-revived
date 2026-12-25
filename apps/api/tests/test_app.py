@@ -310,6 +310,14 @@ def test_adding_routes_keeps_existing_operation_ids() -> None:
             "deleteAccountsByAccountIdMembersByUserId"
         ),
         ("/api/invites/join", "post"): "postInvitesJoin",
+        ("/api/accounts/{account_id}/operations", "get"): "getAccountsByAccountIdOperations",
+        ("/api/accounts/{account_id}/operations", "post"): "postAccountsByAccountIdOperations",
+        ("/api/accounts/{account_id}/balances", "get"): "getAccountsByAccountIdBalances",
+        ("/api/operations/{operation_id}", "patch"): "patchOperationsByOperationId",
+        ("/api/operations/{operation_id}", "delete"): "deleteOperationsByOperationId",
+        ("/api/operations/{operation_id}/transition", "post"): (
+            "postOperationsByOperationIdTransition"
+        ),
         ("/api/probes/a", "get"): "getProbesA",
         ("/api/probes/b", "get"): "getProbesB",
     }

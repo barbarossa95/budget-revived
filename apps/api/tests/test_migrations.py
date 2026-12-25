@@ -16,6 +16,7 @@ from sqlalchemy.dialects import sqlite
 from app.core.db import PRIVATE_DIRECTORY_MODE, Database
 from app.models.account import Account, AccountShare
 from app.models.account_invite import AccountInvite
+from app.models.operation import Operation
 from app.models.user import User
 from tests.helpers import (
     ALEMBIC_DIR,
@@ -30,8 +31,15 @@ from tests.helpers import (
 )
 
 # Таблицы чистой базы после `upgrade head`: служебная таблица Alembic и таблицы ревизий
-# (`users`, `accounts`, `account_invites`, `account_shares`) — по имени.
-TABLES_AT_HEAD = ["account_invites", "account_shares", "accounts", "alembic_version", "users"]
+# (`users`, `accounts`, `account_invites`, `account_shares`, `operations`) — по имени.
+TABLES_AT_HEAD = [
+    "account_invites",
+    "account_shares",
+    "accounts",
+    "alembic_version",
+    "operations",
+    "users",
+]
 
 # Однодневная модель: живёт только во временном каталоге и в метаданных дочернего
 # процесса, поэтому в реальном приложении и в контракте ничего не появляется.
@@ -478,12 +486,12 @@ async def test_timestamps_of_migrated_accounts_are_read_as_aware_utc(tmp_path: P
     assert stored.updated_at == datetime(2000, 1, 1, 6, 30, tzinfo=UTC)
 
 
-def test_downgrade_previous_revision_removes_sharing_tables(tmp_path: Path) -> None:
-    """Откат ревизии совместного доступа (`downgrade -1`) удаляет только `account_invites`
-    и `account_shares`, оставляя `users` и `accounts`; откат до ревизии счетов
-    (`downgrade 6d152799b612`) снимает ещё и `accounts`; повторное применение возвращает
-    все таблицы."""
-    database_file = tmp_path / "sharing-downgrade" / "app.db"
+def test_downgrade_previous_revision_removes_operations_table(tmp_path: Path) -> None:
+    """Откат ревизии операций (`downgrade -1`) удаляет только `operations`, оставляя
+    таблицы совместного доступа, счетов и пользователей; откат до ревизии счетов
+    (`downgrade fb07b37c0154`) снимает ещё и таблицы совместного доступа; повторное
+    применение возвращает все таблицы."""
+    database_file = tmp_path / "operations-downgrade" / "app.db"
     url = sqlite_url(database_file)
     assert run_alembic(url, "upgrade", "head").returncode == 0
     assert sqlite_tables(database_file) == TABLES_AT_HEAD
@@ -491,12 +499,14 @@ def test_downgrade_previous_revision_removes_sharing_tables(tmp_path: Path) -> N
     reverted = run_alembic(url, "downgrade", "-1")
 
     assert reverted.returncode == 0, reverted.stderr
-    assert sqlite_tables(database_file) == ["accounts", "alembic_version", "users"]
+    assert sqlite_tables(database_file) == [
+        table for table in TABLES_AT_HEAD if table != "operations"
+    ]
 
-    reverted = run_alembic(url, "downgrade", "6d152799b612")
+    reverted = run_alembic(url, "downgrade", "fb07b37c0154")
 
     assert reverted.returncode == 0, reverted.stderr
-    assert sqlite_tables(database_file) == ["alembic_version", "users"]
+    assert sqlite_tables(database_file) == ["accounts", "alembic_version", "users"]
     assert run_alembic(url, "upgrade", "head").returncode == 0
     assert sqlite_tables(database_file) == TABLES_AT_HEAD
 
@@ -667,6 +677,63 @@ async def test_timestamps_of_migrated_shares_are_read_as_aware_utc(tmp_path: Pat
     assert stored.created_at == datetime(2000, 1, 1, 6, 30, tzinfo=UTC)
 
 
+# --- Таблица операций: ревизия `create operations` ---
+
+# Колонки `operations` после миграции: имя, тип, обязательность, значение по умолчанию.
+# Значений по умолчанию в базе нет — метки времени задаёт приложение (осознанные, в UTC);
+# `description`, `date` (только у кандидата) и `created_by` (автор) допускают `NULL`.
+OPERATIONS_COLUMNS = [
+    ("id", "CHAR(32)", 1, None),
+    ("account_id", "CHAR(32)", 1, None),
+    ("amount_minor", "INTEGER", 1, None),
+    ("type", "VARCHAR(7)", 1, None),
+    ("description", "VARCHAR(255)", 0, None),
+    ("date", "DATE", 0, None),
+    ("op_group", "VARCHAR(9)", 1, None),
+    ("created_by", "CHAR(32)", 0, None),
+    ("created_at", "DATETIME", 1, None),
+    ("updated_at", "DATETIME", 1, None),
+]
+
+
+def test_operations_table_matches_the_model(tmp_path: Path) -> None:
+    """Ревизия операций создаёт таблицу, описанную моделью: колонки и типы
+    (`pragma_table_info`), первичный ключ и четыре проверочных ограничения по соглашению
+    `Base`, внешние ключи — каскад при удалении счёта и обнуление автора при удалении
+    пользователя (в определении таблицы и в `pragma foreign_key_list`), составной индекс
+    по счёту, дате и времени создания."""
+    database_file = tmp_path / "operations-schema" / "app.db"
+    assert run_alembic(sqlite_url(database_file), "upgrade", "head").returncode == 0
+    dialect = sqlite.dialect()
+
+    assert table_columns(database_file, "operations") == OPERATIONS_COLUMNS
+    model_types = {
+        column.name: column.type.compile(dialect=dialect) for column in Operation.__table__.columns
+    }
+    columns = table_columns(database_file, "operations")
+    assert {name: kind for name, kind, _, _ in columns} == model_types
+
+    definition = table_definition(database_file, "operations")
+    assert "CONSTRAINT pk_operations PRIMARY KEY (id)" in definition
+    for constraint in ("type", "op_group", "amount", "date"):
+        assert f"CONSTRAINT ck_operations_{constraint} CHECK (" in definition, constraint
+    assert (
+        "CONSTRAINT fk_operations_account_id_accounts FOREIGN KEY(account_id) REFERENCES "
+        "accounts (id) ON DELETE CASCADE"
+    ) in definition
+    assert (
+        "CONSTRAINT fk_operations_created_by_users FOREIGN KEY(created_by) REFERENCES "
+        "users (id) ON DELETE SET NULL"
+    ) in definition
+    assert sorted(foreign_keys(database_file, "operations")) == [
+        ("accounts", "account_id", "id", "CASCADE"),
+        ("users", "created_by", "id", "SET NULL"),
+    ]
+    # Индекс есть среди прочих (автоматического — у первичного ключа), но не утверждается
+    # единственным.
+    assert "ix_operations_account_id" in table_indexes(database_file, "operations")
+
+
 def test_alembic_ini_is_ascii_only() -> None:
     """Alembic читает ini в кодировке локали: при `LC_ALL=C` не-ASCII комментарий
     ломает любую команду."""
@@ -725,7 +792,8 @@ def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
 
     # 1. Первая миграция по новой модели применима сразу после генерации. Вместе с
     #    однодневной моделью создаются и таблицы приложения (`users`, `accounts`,
-    #    `account_invites`, `account_shares`): `env.py` импортирует модели приложения.
+    #    `account_invites`, `account_shares`, `operations`): `env.py` импортирует модели
+    #    приложения.
     write_model(sandbox, PROBE_MODEL_V1)
     created = run_with_model(sandbox, url, "revision", "--autogenerate", "-m", "create probe")
     assert created.returncode == 0, created.stderr
@@ -744,6 +812,7 @@ def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
         "account_shares",
         "accounts",
         "alembic_version",
+        "operations",
         "probe",
         "users",
     ]
