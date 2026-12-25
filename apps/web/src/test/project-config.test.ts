@@ -79,7 +79,7 @@ describe('Сгенерированный клиент не хранится в �
     expect(isIgnored(ignoredPath)).toBe(true);
   });
 
-  it.each(['apps/web/src/shared/api/mutator.ts', 'apps/web/public/favicon.svg'])(
+  it.each(['apps/web/src/shared/api/mutator.ts', 'apps/web/public/favicon.png'])(
     '%s — рукописный файл, git его отслеживает',
     (sourcePath) => {
       expect(isIgnored(sourcePath)).toBe(false);

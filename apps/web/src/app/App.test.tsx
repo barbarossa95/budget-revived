@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Empty, theme } from 'antd';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { useLocation } from 'react-router';
 
 import { englishAssistiveText } from '../test/a11y';
@@ -67,21 +67,26 @@ describe('Интерфейс на русском языке', () => {
     expect(html).toContain('viewport-fit=cover');
   });
 
-  it('Фавикон: index.html ссылается на /favicon.svg, файл — корректный SVG', () => {
+  it('Фавикон: index.html ссылается на /favicon.png, файл — корректный квадратный PNG', () => {
     // Без явного фавикона браузер запрашивает /favicon.ico и получает 404 в консоли.
     const html = read('../../index.html');
-    expect(html).toMatch(
-      /<link\s+rel="icon"\s+type="image\/svg\+xml"\s+href="\/favicon\.svg"\s*\/?>/,
-    );
+    expect(html).toMatch(/<link\s+rel="icon"\s+type="image\/png"\s+href="\/favicon\.png"\s*\/?>/);
 
-    const faviconRelative = '../../public/favicon.svg';
+    // Путь — через переменную: строковый литерал в `new URL('…', import.meta.url)` Vite
+    // перезаписывает как адрес актива, и файл по нему не находится.
+    const faviconRelative = '../../public/favicon.png';
     const faviconUrl = new URL(faviconRelative, import.meta.url);
     expect(existsSync(faviconUrl)).toBe(true);
 
-    const svg = readFile(faviconUrl);
-    const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
-    expect(parsed.querySelector('parsererror')).toBeNull();
-    expect(parsed.documentElement.nodeName).toBe('svg');
+    // Сигнатура PNG, затем первый чанк IHDR с шириной и высотой.
+    const png = readFileSync(faviconUrl);
+    expect(png.subarray(0, 8)).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+    expect(png.toString('latin1', 12, 16)).toBe('IHDR');
+    const width = png.readUInt32BE(16);
+    expect(width).toBeGreaterThan(0);
+    expect(png.readUInt32BE(20)).toBe(width);
   });
 
   it('Встроенный текст компонента: пустые данные — на русском, а не в исходной английской локали', () => {
