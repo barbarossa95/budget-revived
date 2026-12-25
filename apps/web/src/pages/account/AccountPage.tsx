@@ -40,6 +40,7 @@ function UnresolvedAccount({ title, children }: { title: string; children: React
  * | данных нет, запрос идёт | «Счёт», индикатор и «Загружаем счёт…» |
  * | ошибка, данных нет | «Счёт», уведомление (`getErrorMessage`) и «Повторить» (`refetch`) |
  * | данных нет, ответ не по контракту (не массив) | «Счёт», сообщение о нечитаемом ответе и «Повторить» |
+ * | массив есть, счёта в нём нет, а обновление при монтировании ещё идёт | «Счёт», индикатор и «Загружаем счёт…» (устаревший кэш) |
  * | массив есть, счёта с идентификатором из адреса в нём нет | «Счёт не найден», пояснение, ссылка «К счетам» |
  * | счёт найден | `<AccountScreen>` — итоги, вкладки, список, окно |
  *
@@ -50,7 +51,9 @@ function UnresolvedAccount({ title, children }: { title: string; children: React
  * `AccountScreen` монтируется только для найденного счёта — запросы операций и итогов живут
  * в нём, поэтому для неизвестного счёта запросов нет. Счёт, исчезнувший из нового ответа
  * списка (доступ отозван), показывает тот же экран «Счёт не найден». Неудачное обновление
- * списка при найденном счёте экран не меняет: показан последний полученный список.
+ * списка при найденном счёте экран не меняет: показан последний полученный список. Экран
+ * монтируется с ключом счёта: при смене счёта по адресу компонент создаётся заново, и состояние
+ * прежнего экрана (окно, уведомление о сбое перехода) не переходит на новый счёт.
  */
 export function AccountPage() {
   // Адрес маршрута всегда содержит идентификатор счёта; пустая строка запасна для типизации параметра.
@@ -88,14 +91,18 @@ export function AccountPage() {
     />
   );
 
+  // Загрузка: ответа нет — идёт первый запрос, повтор после ошибки без данных или (ниже)
+  // обновление устаревшего кэша, в котором счёта нет.
+  const loading = (
+    <UnresolvedAccount title={ACCOUNT_TITLE}>
+      <Spin description={ACCOUNT_LOADING_MESSAGE}>
+        <div className="app-state-placeholder" />
+      </Spin>
+    </UnresolvedAccount>
+  );
+
   if (query.isPending && failure === null) {
-    return (
-      <UnresolvedAccount title={ACCOUNT_TITLE}>
-        <Spin description={ACCOUNT_LOADING_MESSAGE}>
-          <div className="app-state-placeholder" />
-        </Spin>
-      </UnresolvedAccount>
-    );
+    return loading;
   }
 
   const list = query.data?.data;
@@ -110,6 +117,11 @@ export function AccountPage() {
   }
 
   const account = list.find((item) => item.id === accountId);
+  // Устаревший кэш: счёта в прежнем ответе нет, а обновление при монтировании ещё идёт —
+  // показывается загрузка, а не «Счёт не найден» на время до ответа.
+  if (account === undefined && query.isFetching && !query.isFetchedAfterMount) {
+    return loading;
+  }
   if (account === undefined) {
     return (
       <UnresolvedAccount title={ACCOUNT_NOT_FOUND_TITLE}>
@@ -121,5 +133,5 @@ export function AccountPage() {
     );
   }
 
-  return <AccountScreen account={account} />;
+  return <AccountScreen key={account.id} account={account} />;
 }

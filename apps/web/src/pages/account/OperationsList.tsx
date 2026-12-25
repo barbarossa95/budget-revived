@@ -27,6 +27,11 @@ interface OperationsListProps {
   onTransition?: (operation: OperationResponse, to: OperationTransitionRequest['to']) => void;
   /** Переход этой операции в полёте: кнопка перехода её строки недоступна и с индикатором. */
   isTransitionPending?: (operation: OperationResponse) => boolean;
+  /**
+   * Переход в полёте (любой операции): кнопки перехода всех строк недоступны — один переход
+   * за раз.
+   */
+  transitionsBlocked?: boolean;
 }
 
 /**
@@ -54,6 +59,7 @@ export function OperationsList({
   notice = null,
   onTransition,
   isTransitionPending,
+  transitionsBlocked = false,
 }: OperationsListProps) {
   const query = useAccountOperations(account.id, group);
 
@@ -134,6 +140,7 @@ export function OperationsList({
                 onEdit={onEdit}
                 onTransition={onTransition}
                 transitionPending={isTransitionPending?.(operation) ?? false}
+                transitionsBlocked={transitionsBlocked}
               />
             ))}
           </ul>

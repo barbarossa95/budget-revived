@@ -255,6 +255,9 @@ body {
  * отступы — расположение строки прежнее.
  */
 .accounts-row__name {
+  /* Выше метки роли: позиционированная `.ant-tag` перекрывает нижний отступ области нажатия. */
+  position: relative;
+  z-index: 1;
   display: block;
   margin-block: -10px;
   padding-block: 10px;

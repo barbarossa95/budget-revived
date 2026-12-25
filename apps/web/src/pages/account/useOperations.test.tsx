@@ -89,7 +89,7 @@ const calls = (fetchMock: FetchMock, from: number): string[] =>
 
 const notFound = () => jsonResponse({ detail: 'Not Found' }, 404);
 
-it('ключ списка — с параметром группы, без него — префикс всех вкладок; изменения обновляют списки и итоги, 404 — ещё и список счетов, 422 перехода — без него', async () => {
+it('ключ списка — с параметром группы, без него — префикс всех вкладок; изменения обновляют списки и итоги, 404 — ещё и список счетов, 422 перехода — без него, 502 — без обновления', async () => {
   const fetchMock = stubFetch(
     // Запросы щупа.
     accountsResponse([]),
@@ -135,6 +135,8 @@ it('ключ списка — с параметром группы, без не�
     jsonResponse({ detail: 'Иной переход' }, 422),
     operationsResponse(PLANNED),
     balancesResponse(),
+    // Изменение с 502 — без новых запросов.
+    emptyResponse(502),
   );
   const { queryClient } = renderApp(<OperationsProbe />, { signedIn: true });
   await waitFor(() =>
@@ -189,4 +191,14 @@ it('ключ списка — с параметром группы, без не�
   // 422 перехода — новые запросы списка и итогов, но не списка счетов.
   await press('Перевести операцию', `POST /api/operations/${REPAIR.id}/transition`, ...REFRESHED);
   expect(requestedUrls(fetchMock).filter((url) => url === LIST)).toHaveLength(5);
+
+  // 502 на изменение — сервер операцию не изменил: новых запросов списка, итогов и списка
+  // счетов нет. Обновление уходило бы в момент отказа, поэтому итог сверяется после того,
+  // как изменение завершилось.
+  const beforeFailure = fetchMock.mock.calls.length;
+  await press('Изменить операцию', `PATCH /api/operations/${GROCERIES.id}`);
+  await waitFor(() =>
+    expect(queryClient.getMutationCache().findAll({ status: 'pending' })).toEqual([]),
+  );
+  expect(calls(fetchMock, beforeFailure)).toEqual([`PATCH /api/operations/${GROCERIES.id}`]);
 });

@@ -66,13 +66,13 @@ const FAILURE_CASES: readonly FailureCase[] = [
     'переход, 404',
     'transition',
     new ApiError('http', 404),
-    { text: REQUEST_FAILED_MESSAGE, retry: false, final: false, refresh: true },
+    { text: REQUEST_FAILED_MESSAGE, retry: false, final: false },
   ],
   [
     'переход, 422',
     'transition',
     new ApiError('http', 422),
-    { text: REQUEST_FAILED_MESSAGE, retry: false, final: false, refresh: true },
+    { text: REQUEST_FAILED_MESSAGE, retry: false, final: false },
   ],
   [
     'переход, сетевой сбой',
@@ -88,7 +88,7 @@ const FAILURE_CASES: readonly FailureCase[] = [
   ],
 ];
 
-it('отказы по действию и ошибке: сеть и 5xx — общий текст с «Повторить»; 404 и 422 — свои тексты, переход — с обновлением списков; 401 — null; каждый текст модуля — без латиницы', () => {
+it('отказы по действию и ошибке: сеть и 5xx — общий текст с «Повторить»; 404 и 422 — свои тексты, переход — общим текстом без «Повторить»; 401 — null; каждый текст модуля — без латиницы', () => {
   for (const [name, action, error, expected] of FAILURE_CASES) {
     expect(messages.getOperationFailure(error, action), name).toEqual(expected);
   }

@@ -433,7 +433,7 @@ describe('Окно операции на экране счёта', () => {
     }
   });
 
-  it('Изменение операции: нажатие строки открывает «Изменение операции» с полями операции; новая сумма, описание и «Доход» — один PATCH со всеми пятью полями; после 200 окно закрыто, строка и итоги обновлены; смена группы на «Кандидат» переносит строку в «Кандидат» и меняет «Баланс»; «Отмена» — без запроса', async () => {
+  it('Изменение операции: нажатие строки открывает «Изменение операции» с полями операции; новая сумма, описание и «Доход» — один PATCH со всеми пятью полями; после 200 окно закрыто, строка и итоги обновлены; смена группы на «Кандидат» переносит строку в «Кандидат», меняет «Баланс» и возвращает фокус на «Добавить операцию»; «Отмена» — без запроса', async () => {
     const server = createServer();
     // Итоги сервера после каждого сохранения: доход 1500.00 вместо расхода 100.10 в «Куплено»,
     // затем доход уходит в кандидаты.
@@ -496,9 +496,28 @@ describe('Окно операции на экране счёта', () => {
     // Смена группы: после 200 строки нет в «Куплено», она есть в «Кандидат», «Баланс» изменился.
     await user.click(openRow('Продукты и бытовая химия'));
     expect(dialog()).toHaveAccessibleName(EDIT_DIALOG_TITLE);
+    // Обновление списка «Куплено» после сохранения висит, пока тест его не отпустит: окно
+    // закрывается, когда кнопка строки ещё в документе (как в браузере, где ответ не мгновенен).
+    let releaseList!: () => void;
+    const commitSave = server.update;
+    server.update = (request, operationId) => {
+      fetchMock.mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            releaseList = () => resolve(operationsResponse(server.lists.purchased));
+          }),
+      );
+      return commitSave(request, operationId);
+    };
     await user.selectOptions(groupSelect(), 'candidate');
     await user.click(submitButton());
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    // Строка уходит в другую вкладку: фокус — на «Добавить операцию», а не на кнопку строки,
+    // которую обновление списка размонтирует.
+    await waitFor(() => expect(document.activeElement).toBe(addButton()));
+    await act(async () => {
+      releaseList();
+    });
     await waitFor(() =>
       expect(
         within(panel('Куплено')).queryByText('Продукты и бытовая химия'),
@@ -519,7 +538,7 @@ describe('Окно операции на экране счёта', () => {
     expect(patches()).toHaveLength(2);
   });
 
-  it('Удаление операции: «Удалить операцию» — в том же окне «Удалить операцию?» с кнопками «Удалить» и «Отмена», запроса нет; «Отмена» и Escape — возврат к форме изменения, запроса нет; «Удалить» дважды — один DELETE; после 204 окно закрыто, списки и итоги запрошены заново, строки нет; единственная во вкладке — пустое состояние; 404 — «Эта операция больше недоступна.», «Удалить» недоступна, «Отмена» закрывает окно', async () => {
+  it('Удаление операции: «Удалить операцию» — в том же окне «Удалить операцию?» с кнопками «Удалить» и «Отмена», запроса нет; «Отмена» и Escape — возврат к форме изменения с введённой до подтверждения суммой, запроса нет; «Удалить» дважды — один DELETE; после 204 окно закрыто, списки и итоги запрошены заново, строки нет; единственная во вкладке — пустое состояние; 404 — «Эта операция больше недоступна.», «Удалить» недоступна, «Отмена» закрывает окно', async () => {
     const server = createServer();
     const fetchMock = stubNetwork(server);
     const user = userEvent.setup();
@@ -532,6 +551,9 @@ describe('Окно операции на экране счёта', () => {
     await user.click(openRow('Продукты'));
     expect(deleteAction()).toHaveClass('accounts-dialog__button');
     expect(withinDialog().queryByRole('button', { name: DELETE_BUTTON })).not.toBeInTheDocument();
+    // Сумма изменена до подтверждения.
+    await user.clear(amountInput());
+    await user.type(amountInput(), '1500');
     await user.click(deleteAction());
     expect(dialog()).toHaveAccessibleName(DELETE_DIALOG_TITLE);
     expect(withinDialog().getByText(DELETE_OPERATION_CONFIRMATION)).toBeInTheDocument();
@@ -539,10 +561,11 @@ describe('Окно операции на экране счёта', () => {
     expect(cancelButton()).toBeInTheDocument();
     expect(deletes()).toHaveLength(0);
 
-    // «Отмена» — возврат к форме изменения той же операции, запроса нет.
+    // «Отмена» — возврат к форме изменения той же операции с введённой до подтверждения суммой;
+    // запроса нет.
     await user.click(cancelButton());
     expect(dialog()).toHaveAccessibleName(EDIT_DIALOG_TITLE);
-    expect(amountInput()).toHaveValue(GROCERIES.amount);
+    expect(amountInput()).toHaveValue('1500');
     expect(withinDialog().queryByText(DELETE_OPERATION_CONFIRMATION)).not.toBeInTheDocument();
     expect(deletes()).toHaveLength(0);
 

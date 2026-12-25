@@ -19,6 +19,11 @@ interface OperationRowProps {
   onTransition?: (operation: OperationResponse, to: OperationTransitionRequest['to']) => void;
   /** Переход этой операции в полёте: кнопка недоступна и показывает индикатор хода запроса. */
   transitionPending?: boolean;
+  /**
+   * Переход любой операции в полёте: кнопка недоступна — второй переход не отправляется,
+   * пока не ответан первый.
+   */
+  transitionsBlocked?: boolean;
 }
 
 /**
@@ -45,14 +50,16 @@ const transitionActionLabel = (
  *
  * Кнопка перехода — одна на строку, только вперёд: у кандидата «В запланировано», у запланированной
  * операции «В куплено», у купленной её нет (`TRANSITION_TARGET`). Это текстовая кнопка, а не
- * значок: подпись объясняет действие без второго шага. Пока переход в полёте, кнопка недоступна
- * и показывает индикатор. Показ и нажатие — чистая презентация: ход запроса ведёт экран.
+ * значок: подпись объясняет действие без второго шага. Пока переход этой операции в полёте,
+ * кнопка недоступна и показывает индикатор; пока в полёте переход другой операции — недоступна
+ * без индикатора. Показ и нажатие — чистая презентация: ход запроса ведёт экран.
  */
 export function OperationRow({
   operation,
   onEdit,
   onTransition,
   transitionPending = false,
+  transitionsBlocked = false,
 }: OperationRowProps) {
   const amount =
     operation.type === 'income'
@@ -85,7 +92,7 @@ export function OperationRow({
           type="default"
           className="operation-row__action accounts-dialog__button"
           aria-label={transitionActionLabel(operation, to)}
-          disabled={transitionPending}
+          disabled={transitionPending || transitionsBlocked}
           loading={transitionPending ? PENDING_LOADING : false}
           onClick={() => onTransition?.(operation, to)}
         >

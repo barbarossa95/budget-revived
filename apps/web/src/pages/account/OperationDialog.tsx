@@ -1,7 +1,7 @@
 import { CloseCircleFilled } from '@ant-design/icons';
-import { Alert, Button, Form, Input, Modal, Segmented } from 'antd';
+import { Alert, Button, Form, Input, Modal, Segmented, type InputRef } from 'antd';
 import type { RuleObject, RuleRender } from 'antd/es/form';
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 
 import { ALERT_CLASS_NAMES, ERROR_ALERT_ICON, PENDING_LOADING } from '../../app/feedback';
 import type {
@@ -213,6 +213,8 @@ interface OperationFormProps {
   onDelete?: () => void;
   /** «Отмена»: закрыть окно. */
   onCancel: () => void;
+  /** Ссылка на поле «Сумма»: окно ставит на него фокус при возврате из подтверждения удаления. */
+  amountRef?: RefObject<InputRef | null>;
 }
 
 /**
@@ -240,6 +242,7 @@ function OperationForm({
   onSubmit,
   onDelete,
   onCancel,
+  amountRef,
 }: OperationFormProps) {
   return (
     <Form<OperationFormValues>
@@ -266,7 +269,7 @@ function OperationForm({
         />
       </Form.Item>
       <Form.Item name="amount" label={AMOUNT_LABEL} rules={[{ validator: validateAmount }]}>
-        <Input inputMode="decimal" autoComplete="off" />
+        <Input ref={amountRef} inputMode="decimal" autoComplete="off" />
       </Form.Item>
       <Form.Item
         name="description"
@@ -339,6 +342,8 @@ interface OperationContentProps {
   submitBlocked: boolean;
   /** Отказ последнего запроса окна; `null` — уведомления нет. */
   failure: OperationRequestFailure | null;
+  /** Показанный вид — состояние окна: форма либо подтверждение удаления. */
+  view: OperationView;
   /** Смена вида: содержимое сообщает его окну — заголовок окна следует виду. */
   onViewChange: (view: OperationView) => void;
   /** Отправка корректной формы. */
@@ -351,14 +356,17 @@ interface OperationContentProps {
 
 /**
  * Содержимое окна — монтируется, только пока окно открыто (`destroyOnHidden`), поэтому вид окна
- * и его форма начинаются заново при каждом открытии. Вид — состояние содержимого, а не экрана:
+ * и его форма начинаются заново при каждом открытии. Вид — состояние окна (приходит свойством):
  * смена вида не закрывает окно, поэтому ловушка фокуса и возврат фокуса — одни на все виды.
  *
  * Вид `form` — создание или изменение; вид `delete` — подтверждение удаления: текст «Удалить
- * операцию?», «Отмена» и опасное «Удалить». Пока форма не показана, она не смонтирована:
- * возврат из подтверждения показывает форму с исходными значениями операции. Запрос на удаление
- * отправляется только кнопкой «Удалить» (и «Повторить» после сбоя удаления) — до её нажатия
- * запроса нет.
+ * операцию?», «Отмена» и опасное «Удалить». Пока показано подтверждение, форма остаётся
+ * смонтированной, но скрыта (`hidden` — вне фокуса и дерева доступности): возврат «Отменой»
+ * показывает её с введёнными до подтверждения значениями. Запрос на удаление отправляется
+ * только кнопкой «Удалить» (и «Повторить» после сбоя удаления) — до её нажатия запроса нет.
+ *
+ * Фокус при смене вида остаётся внутри окна: в подтверждении его принимает «Отмена»
+ * (`autoFocus`), при возврате к форме — «Сумма», первое поле.
  */
 function OperationDialogContent({
   operation,
@@ -366,64 +374,83 @@ function OperationDialogContent({
   pending,
   submitBlocked,
   failure,
+  view,
   onViewChange,
   onSubmit,
   onDelete,
   onCancel,
 }: OperationContentProps) {
-  const [view, setView] = useState<OperationView>('form');
   // Начальные значения вычисляются один раз — при открытии окна: это исходное значение формы,
   // а не живое «сегодня».
   const [initialValues] = useState<OperationFormValues>(() =>
     operation === null ? createInitialValues(group) : editInitialValues(operation),
   );
 
-  /** Форма → подтверждение удаления. Окно узнаёт вид тем же обновлением: заголовок окна следует виду. */
-  const askToDelete = (): void => {
-    setView('delete');
-    onViewChange('delete');
-  };
+  // Возврат из подтверждения удаления — фокус на «Сумму»: кнопка «Отмена» подтверждения ушла
+  // из документа, и фокус иначе оказался бы на `body`. Эффект действует только на смене вида:
+  // первый запуск (окно только открылось) ничего не фокусирует — фокус ставит antd.
+  const amountRef = useRef<InputRef>(null);
+  const lastView = useRef<OperationView>(view);
+  useEffect(() => {
+    const returnedToForm = lastView.current !== view && view === 'form';
+    lastView.current = view;
+    if (returnedToForm) amountRef.current?.focus();
+  }, [view]);
 
-  if (view === 'delete') {
-    return (
-      <>
-        {failureNotice(
-          failure,
-          'delete',
-          <Button className="accounts-dialog__button" disabled={pending} onClick={onDelete}>
-            {RETRY_LABEL}
-          </Button>,
-        )}
-        <p>{DELETE_OPERATION_CONFIRMATION}</p>
-        <div className="accounts-dialog__actions">
-          <Button className="accounts-dialog__button" disabled={pending} onClick={onCancel}>
-            {CANCEL_BUTTON}
-          </Button>
-          <Button
-            className="accounts-dialog__button"
-            type="primary"
-            danger
-            disabled={submitBlocked}
-            loading={pending ? PENDING_LOADING : false}
-            onClick={onDelete}
-          >
-            {DELETE_BUTTON}
-          </Button>
-        </div>
-      </>
-    );
-  }
+  /** Форма → подтверждение удаления. Окно узнаёт вид тем же обновлением: заголовок окна следует виду. */
+  const askToDelete = (): void => onViewChange('delete');
+
   return (
-    <OperationForm
-      initialValues={initialValues}
-      editing={operation !== null}
-      pending={pending}
-      submitBlocked={submitBlocked}
-      failure={failure}
-      onSubmit={onSubmit}
-      onDelete={operation === null ? undefined : askToDelete}
-      onCancel={onCancel}
-    />
+    <>
+      {/* Форма остаётся смонтированной всё время, пока окно открыто: скрытая, она не теряет
+          введённого до «Удалить операцию». Подтверждение показывается только своим видом. */}
+      <div hidden={view !== 'form'}>
+        <OperationForm
+          initialValues={initialValues}
+          editing={operation !== null}
+          pending={pending}
+          submitBlocked={submitBlocked}
+          failure={failure}
+          onSubmit={onSubmit}
+          onDelete={operation === null ? undefined : askToDelete}
+          onCancel={onCancel}
+          amountRef={amountRef}
+        />
+      </div>
+      {view === 'delete' && (
+        <>
+          {failureNotice(
+            failure,
+            'delete',
+            <Button className="accounts-dialog__button" disabled={pending} onClick={onDelete}>
+              {RETRY_LABEL}
+            </Button>,
+          )}
+          <p>{DELETE_OPERATION_CONFIRMATION}</p>
+          <div className="accounts-dialog__actions">
+            {/* Фокус — на «Отмена»: безопасное действие в подтверждении удаления. */}
+            <Button
+              className="accounts-dialog__button"
+              autoFocus
+              disabled={pending}
+              onClick={onCancel}
+            >
+              {CANCEL_BUTTON}
+            </Button>
+            <Button
+              className="accounts-dialog__button"
+              type="primary"
+              danger
+              disabled={submitBlocked}
+              loading={pending ? PENDING_LOADING : false}
+              onClick={onDelete}
+            >
+              {DELETE_BUTTON}
+            </Button>
+          </div>
+        </>
+      )}
+    </>
   );
 }
 
@@ -525,13 +552,14 @@ export function OperationDialog({
   // изменять и удалять нечего, отправка любого запроса заблокирована до закрытия окна.
   const submitBlocked = pending || failure?.failure.final === true;
 
-  // Вид, который показывает содержимое. Состояние вида — у содержимого: оно создаётся заново
-  // при каждом открытии и начинается с формы. Окну вид нужен для заголовка и для пути «Отмены»,
-  // поэтому содержимое сообщает его (`onViewChange`), а окно запоминает.
+  // Вид окна — состояние окна: по нему окно выбирает заголовок и путь «Отмены» (в подтверждении
+  // она возвращает к форме), а содержимому вид приходит свойством. Содержимое лишь сообщает
+  // смену вида (`onViewChange`): подтверждение открывает «Удалить операцию».
   const [view, setView] = useState<OperationView>('form');
-  // Поколение содержимого: смена ключа пересоздаёт его, начиная с формы, — так окно возвращает
-  // из подтверждения к форме и так новое открытие застраховано от содержимого, которое motion
-  // antd не успел разрушить (окно закрыто и открыто снова до конца анимации).
+  // Поколение содержимого: смена ключа пересоздаёт его с новыми значениями полей — так новое
+  // открытие застраховано от содержимого, которое motion antd не успел разрушить (окно закрыто
+  // и открыто снова до конца анимации). Возврат из подтверждения к форме содержимое не
+  // пересоздаёт: форма остаётся смонтированной, и введённое до подтверждения не теряется.
   const [contentGeneration, setContentGeneration] = useState(0);
   const [seenOpen, setSeenOpen] = useState(open);
   if (open !== seenOpen) {
@@ -576,17 +604,17 @@ export function OperationDialog({
 
   /**
    * «Отмена», Escape и касание затемнения. В подтверждении без окончательного отказа — возврат
-   * к форме: окно не закрывается, содержимое пересоздаётся с вида `form`. Иначе — закрытие
-   * окна: после окончательного отказа (404) — через `onUnavailable()` (фокус сразу на
-   * «Добавить операцию»: строка исчезнет с ответом обновления, быть может, уже после возврата
-   * фокуса на неё), в остальных случаях — через `onCancel()`.
+   * к форме: окно не закрывается, показ снова переходит к форме (она оставалась смонтированной —
+   * с введёнными до подтверждения значениями). Иначе — закрытие окна: после окончательного
+   * отказа (404) — через `onUnavailable()` (фокус сразу на «Добавить операцию»: строка исчезнет
+   * с ответом обновления, быть может, уже после возврата фокуса на неё), в остальных случаях —
+   * через `onCancel()`.
    */
   const cancel = (): void => {
     if (pending) return;
     setFailure(null);
     if (view === 'delete' && failure?.failure.final !== true) {
       setView('form');
-      setContentGeneration((generation) => generation + 1);
       return;
     }
     if (failure?.failure.final === true) onUnavailable();
@@ -616,6 +644,7 @@ export function OperationDialog({
         pending={pending}
         submitBlocked={submitBlocked}
         failure={failure}
+        view={view}
         onViewChange={setView}
         onSubmit={submit}
         onDelete={confirmDelete}

@@ -1,9 +1,4 @@
-import {
-  REQUEST_FAILED_MESSAGE,
-  getErrorMessage,
-  isApiError,
-  isServerFailure,
-} from '../../shared/api/errors';
+import { getErrorMessage, isApiError, isServerFailure } from '../../shared/api/errors';
 import type { OperationResponse } from '../../shared/api/generated/model';
 import { ACCOUNT_UNAVAILABLE_MESSAGE, type DialogFailure } from '../accounts/messages';
 
@@ -112,24 +107,10 @@ export const OPERATION_UNAVAILABLE_MESSAGE = 'Эта операция больш
 export type OperationAction = 'create' | 'update' | 'delete' | 'transition';
 
 /**
- * Сообщение об отказе действия над операцией: текст и поведение кнопок — как у окон
+ * Сообщение об отказе действия над операцией — текст и поведение кнопок, как у окон
  * раздела «Счета» (`DialogFailure`).
  */
-export interface OperationFailure extends DialogFailure {
-  /**
-   * Отказ перехода с ответом 404 (операция исчезла) или 422 (её группа уже изменилась):
-   * списки и итоги запрашиваются заново, на экране актуальные строки — повторять нечего.
-   */
-  refresh?: boolean;
-}
-
-/** Отказ перехода (404, 422): общее сообщение без «Повторить», списки обновляются. */
-const refreshedTransitionFailure = (): OperationFailure => ({
-  text: REQUEST_FAILED_MESSAGE,
-  retry: false,
-  final: false,
-  refresh: true,
-});
+export type OperationFailure = DialogFailure;
 
 /**
  * Как показать отказ запроса создания, изменения, удаления или перехода операции.
@@ -138,8 +119,9 @@ const refreshedTransitionFailure = (): OperationFailure => ({
  * с «Повторить». Иначе — по действию: создание: 404 — счёт больше недоступен; изменение
  * и удаление: 404 — операция больше недоступна (отказ окончательный: отправка блокируется
  * до закрытия окна); создание и изменение: 422 — сервер не принял поля, исправляет их
- * пользователь; переход: 404 и 422 — операция исчезла либо её группа уже изменилась: общее
- * сообщение без «Повторить» и с обновлением списков (`refresh`). 401 — `null`: токен удаляет
+ * пользователь; переход: 404 и 422 — операция исчезла либо её группа уже изменилась — общее
+ * сообщение без «Повторить» (повторять нечего: списки к этому моменту обновлены — обновление
+ * выполняют хуки `useOperations.ts`, а не это сообщение). 401 — `null`: токен удаляет
  * точка отправки, экран вот-вот заменит экран входа. Прочее (403, 413, 422 удаления, иное
  * исключение) — запасное сообщение. Код состояния и `detail` наружу не передаются.
  */
@@ -155,8 +137,9 @@ export const getOperationFailure = (
       case 'update':
       case 'delete':
         return { text: OPERATION_UNAVAILABLE_MESSAGE, retry: false, final: true };
+      // Переход: операция исчезла — запасное сообщение, общим правилом ниже.
       case 'transition':
-        return refreshedTransitionFailure();
+        break;
     }
   }
   if (isApiError(error, 422)) {
@@ -164,10 +147,9 @@ export const getOperationFailure = (
       case 'create':
       case 'update':
         return { text: OPERATION_REJECTED_MESSAGE, retry: false, final: false };
-      case 'transition':
-        return refreshedTransitionFailure();
-      // Удаление: запасное сообщение — общим правилом ниже.
+      // Удаление и переход: запасное сообщение — общим правилом ниже.
       case 'delete':
+      case 'transition':
         break;
     }
   }
