@@ -7,6 +7,14 @@
 :root {
   --app-nav-height: 56px;
   --app-content-padding: 16px;
+  /*
+   * Цвета сумм операций (доход, расход) и отрицательных итогов счёта. Токены antd
+   * `colorSuccessText` (#52c41a, 2.3:1 на белом) и `colorErrorText` (#ff4d4f, 3.3:1) тексту
+   * 16 px не дают контраста WCAG AA (нужно 4.5:1), поэтому цвет задан здесь: каждое значение
+   * даёт 5.6:1 на белом.
+   */
+  --operation-income-color: #237804;
+  --operation-expense-color: #cf1322;
 }
 
 html,
@@ -240,11 +248,29 @@ body {
   overflow-wrap: anywhere;
 }
 
+/*
+ * Имя счёта — ссылка на экран счёта (обе роли): подчёркивание — признак перехода, цвет текста
+ * прежний. Область нажатия — 44 px по высоте без изменения видимой вёрстки строки: строка
+ * текста 24 px плюс отступы по 10 px сверху и снизу, а отрицательные поля компенсируют
+ * отступы — расположение строки прежнее.
+ */
 .accounts-row__name {
   display: block;
+  margin-block: -10px;
+  padding-block: 10px;
   color: rgba(0, 0, 0, 0.88);
   font-size: 16px;
   line-height: 24px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/*
+ * Цвет при наведении — `colorPrimary` темы antd: та же переменная, что у активного пункта
+ * навигации (задаёт `AppShell` на корне `.app`).
+ */
+.accounts-row__name:hover {
+  color: var(--app-nav-active-color);
 }
 
 /* Метка роли — под именем; текстовая: цвет без текста ничего не говорит скринридеру. */
@@ -288,6 +314,244 @@ body {
 /* Уведомление о присоединении — над содержимым списка, с отступом от него. */
 .accounts-notice {
   margin-bottom: 12px;
+}
+
+/*
+ * Экран счёта `/accounts/<id>`: ссылка «К счетам» над именем счёта (и в состоянии «Счёт
+ * не найден») и пояснение этого состояния. Ссылка — обычная навигация: цветом и
+ * подчёркиванием отличается от основного текста, цель касания — не ниже 44 px.
+ */
+.account-back {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--app-nav-active-color);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.account-not-found {
+  margin: 0 0 12px;
+  color: rgba(0, 0, 0, 0.65);
+}
+
+/*
+ * Итоги счёта под именем: две цифры — «Баланс» и «Прогноз», каждая под своей подписью
+ * (подпись и цифра — обычный текст, не заголовки). Каждая занимает долю строки; если суммы
+ * не помещаются рядом на экране шириной 320 px, вторая переносится строкой ниже, а не рвёт
+ * число. До первого ответа на месте цифры — прочерк.
+ */
+.account-balances {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 16px 0;
+}
+
+.account-balance {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.account-balance__label {
+  display: block;
+  color: rgba(0, 0, 0, 0.65);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.account-balance__value {
+  display: block;
+  overflow-wrap: anywhere;
+  color: rgba(0, 0, 0, 0.88);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 30px;
+}
+
+/*
+ * Отрицательный итог — красным (цвет — переменная расхода, те же 5.6:1 на белом). Знак «−»
+ * в самом тексте делает смысл независимым от цвета.
+ */
+.account-balance__value--negative {
+  color: var(--operation-expense-color);
+}
+
+/*
+ * Вкладки групп операций — под итогами, одной строкой: ширина вкладки — по содержимому плюс
+ * доля свободного места, подпись не переносится, поэтому «Куплено», «Запланировано» и
+ * «Кандидат» помещаются в строку уже на экране шириной 320 px. Вкладка — нативная кнопка
+ * без облика кнопки (рамка, фон, скругление): признак вкладки — линия снизу, у активной она
+ * цвета темы (та же переменная `--app-nav-active-color`, что у активного пункта навигации).
+ * Цель касания — не ниже 44 px по высоте.
+ */
+.group-tabs {
+  display: flex;
+}
+
+.group-tabs__tab {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: rgba(0, 0, 0, 0.65);
+  font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Активная вкладка (`aria-selected` — единственный источник состояния): линия и текст цвета темы, текст полужирный. */
+.group-tabs__tab[aria-selected='true'] {
+  border-bottom-color: var(--app-nav-active-color);
+  color: var(--app-nav-active-color);
+  font-weight: 600;
+}
+
+/*
+ * Список операций активной вкладки — под вкладками: строка — кнопка изменения всем текстом
+ * строки слева (сумма, описание и дата столбиком), кнопка перехода — рядом справа. Без отступов
+ * и маркеров, как список счетов.
+ */
+.operation-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.operation-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 0;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+/*
+ * Кнопка изменения — нативная кнопка без облика кнопки, занимает всё место строки левее
+ * кнопки перехода. Сжимается и переносит текст на любом символе: описание из 255 символов
+ * переносится внутри кнопки и не выталкивает кнопку перехода за край экрана шириной 320 px.
+ * Цель касания — не ниже 44 px по высоте.
+ */
+.operation-row__open {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Сумма со знаком («+» доход, «−» расход) — первой строкой, полуполужирная. */
+.operation-row__amount {
+  display: block;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+/* Цвет суммы — переменные с контрастом не ниже 4.5:1 на белом (см. `:root`); знак в тексте делает смысл независимым от цвета. */
+.operation-row__amount--income {
+  color: var(--operation-income-color);
+}
+
+.operation-row__amount--expense {
+  color: var(--operation-expense-color);
+}
+
+.operation-row__description {
+  display: block;
+  color: rgba(0, 0, 0, 0.88);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+/* «Без описания» — приглушённым. */
+.operation-row__description--empty {
+  color: rgba(0, 0, 0, 0.65);
+}
+
+/* Дата словами — последней строкой, приглушённая. */
+.operation-row__date {
+  display: block;
+  color: rgba(0, 0, 0, 0.65);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+/*
+ * Кнопка перехода — рядом с кнопкой изменения и не сжимается: при длинном описании переносится
+ * текст строки (кнопка изменения), а кнопка перехода остаётся справа, в пределах экрана шириной
+ * 320 px. Подпись кнопки не переносится (antd, `white-space: nowrap`). Высота цели касания —
+ * не ниже 44 px (то же правило `accounts-dialog__button`, что у кнопок окон раздела «Счета»).
+ */
+.operation-row__action {
+  flex: 0 0 auto;
+  min-height: 44px;
+}
+
+/*
+ * Уведомление о сбое перехода — над содержимым вкладки в любом её состоянии (после обновления
+ * вкладка может оказаться пустой), с отступом от содержимого — как уведомление раздела «Счета».
+ */
+.operation-transition-alert {
+  margin-bottom: 12px;
+}
+
+/*
+ * Кнопка «Добавить операцию» — в конце содержимого экрана счёта во всех состояниях вкладки,
+ * в зоне большого пальца (как «Создать счёт» раздела). Цель касания — не ниже 44 px.
+ */
+.account-add-operation {
+  margin-top: 16px;
+  min-height: 44px;
+}
+
+/*
+ * Окно операции: форма столбиком, отступ между полями 12 px — компактнее умолчания antd (24 px),
+ * чтобы пять полей и кнопки помещались на экране телефона без прокрутки, где это возможно.
+ */
+.operation-form .ant-form-item {
+  margin-block-end: 12px;
+}
+
+/*
+ * «Группа» — нативный список выбора: платформенный выпадающий список на телефоне. Облик —
+ * как у полей темы: высота не ниже 44 px, рамка и радиус темы, кегль полей формы; ширина —
+ * по форме, фиксированных ширин нет.
+ */
+.operation-form__select {
+  min-height: 44px;
+  width: 100%;
+  border: 1px solid #d9d9d9;
+  border-radius: 10px;
+  padding: 0 11px;
+  font-size: 16px;
+}
+
+/*
+ * «Удалить операцию» — текстовая опасная кнопка вида изменения, отдельной строкой под рядом
+ * «Отмена»/«Сохранить», на всю ширину окна: цель касания — вся строка (высота — то же правило
+ * `accounts-dialog__button`, не ниже 44 px), с отступом от ряда кнопок.
+ */
+.operation-form__delete {
+  margin-top: 12px;
 }
 
 /*

@@ -28,6 +28,8 @@ export const renameActionLabel = (name: string): string => `Переименов
 export const deleteActionLabel = (name: string): string => `Удалить счёт «${name}»`;
 /** Действие «Участники счёта» есть в строках обеих ролей — им открывается окно участников. */
 export const membersActionLabel = (name: string): string => `Участники счёта «${name}»`;
+/** Имя счёта в строке — ссылка на экран счёта (обе роли); доступное имя называет действие. */
+export const openAccountLabel = (name: string): string => `Открыть счёт «${name}»`;
 
 /**
  * Текст подтверждения удаления — обычная строка (не HTML): React вставляет её текстовым узлом,

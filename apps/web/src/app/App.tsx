@@ -1,5 +1,6 @@
 import { Route, Routes } from 'react-router';
 
+import { AccountPage } from '../pages/account/AccountPage';
 import { AccountsPage } from '../pages/AccountsPage';
 import { HomePage } from '../pages/HomePage';
 import { JoinPage } from '../pages/join/JoinPage';
@@ -23,6 +24,7 @@ export function App() {
           <Route element={<AppShell />}>
             <Route index element={<HomePage />} />
             <Route path="accounts" element={<AccountsPage />} />
+            <Route path="accounts/:accountId" element={<AccountPage />} />
             <Route path="join/:token" element={<JoinPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>

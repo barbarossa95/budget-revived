@@ -1,8 +1,15 @@
 import { DeleteOutlined, EditOutlined, TeamOutlined } from '@ant-design/icons';
 import { Button, Tag } from 'antd';
+import { Link } from 'react-router';
 
 import type { AccountResponse } from '../../shared/api/generated/model';
-import { deleteActionLabel, membersActionLabel, renameActionLabel, roleLabel } from './messages';
+import {
+  deleteActionLabel,
+  membersActionLabel,
+  openAccountLabel,
+  renameActionLabel,
+  roleLabel,
+} from './messages';
 
 interface AccountRowProps {
   account: AccountResponse;
@@ -20,6 +27,10 @@ interface AccountRowProps {
  * с ролью `owner`. Доступное имя действия включает имя счёта: имена не уникальны, а значок
  * скрыт от вспомогательных технологий. Для значения роли вне контракта нет ни метки, ни
  * действий — раздел остаётся без управления таким счётом.
+ *
+ * Имя — ссылка на экран счёта `/accounts/<id>` для обеих ролей: с доступным именем
+ * «Открыть счёт «…»» (видимый текст — только имя). Класс `accounts-row__name` остаётся
+ * на ссылке — стили и помощники тестов находят имя по нему.
  */
 export function AccountRow({ account, onRename, onDelete, onMembers }: AccountRowProps) {
   const label = roleLabel(account.role);
@@ -28,7 +39,13 @@ export function AccountRow({ account, onRename, onDelete, onMembers }: AccountRo
   return (
     <li className="accounts-row">
       <div className="accounts-row__text">
-        <span className="accounts-row__name">{account.name}</span>
+        <Link
+          to={'/accounts/' + account.id}
+          className="accounts-row__name"
+          aria-label={openAccountLabel(account.name)}
+        >
+          {account.name}
+        </Link>
         {label !== null && <Tag className="accounts-row__role">{label}</Tag>}
       </div>
       {hasMembersAction && (

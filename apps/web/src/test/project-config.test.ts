@@ -282,6 +282,61 @@ describe('README описывает совместный доступ в веб-
   });
 });
 
+describe('README описывает экран счёта в веб-клиенте', () => {
+  const readme = readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+
+  /** Подраздел «Счёт и операции в веб-клиенте» — до следующего заголовка того же или более высокого уровня. */
+  const accountScreenSection = (): string => {
+    const start = readme.search(/^#{2,4} .*Счёт и операции в веб-клиенте\s*$/m);
+    expect(start, 'в README нет подраздела о счёте в веб-клиенте').toBeGreaterThanOrEqual(0);
+    const level = readme.slice(start).match(/^#+/)![0].length;
+    const rest = readme.slice(readme.indexOf('\n', start) + 1);
+    const next = rest.search(new RegExp(`^#{1,${level}} `, 'm'));
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+
+  it('Раздел о счёте и операциях в веб-клиенте', () => {
+    // Подраздел — один; в нём названы адрес, параметр вкладки, итоги, вкладки и создание операции.
+    expect(readme.match(/^### Счёт и операции в веб-клиенте\s*$/gm)).toHaveLength(1);
+    const section = accountScreenSection();
+    expect(section).toContain('/accounts/');
+    expect(section).toContain('?group=');
+    expect(section).toContain('Баланс');
+    expect(section).toContain('Прогноз');
+    expect(section).toContain('Куплено');
+    expect(section).toContain('Запланировано');
+    expect(section).toContain('Кандидат');
+    expect(section).toContain('Добавить операцию');
+
+    // Подраздел о счетах больше не называет экран счёта отсутствующим и говорит, что имя счёта ведёт на него.
+    const accountsStart = readme.search(/^### Счета в веб-клиенте\s*$/m);
+    expect(accountsStart, 'в README нет подраздела о разделе «Счета»').toBeGreaterThanOrEqual(0);
+    const accountsEnd = readme.indexOf('\n## ', accountsStart);
+    const accountsText = readme.slice(accountsStart, accountsEnd).replace(/\s+/g, ' ');
+    const missing = accountsText.match(/Чего в разделе пока нет:([^.]*)\./);
+    expect(missing, 'в подразделе нет перечня «чего в разделе пока нет»').not.toBeNull();
+    expect(missing?.[1]).not.toContain('экран счёта');
+    expect(accountsText).toMatch(/Имя счёта[^.]*ведёт на экран счёта/);
+
+    // В структуре apps/web назван каталог экрана счёта.
+    const fence = '```';
+    const start = readme.indexOf(`${fence}\napps/web\n`);
+    expect(start, 'в README нет блока структуры apps/web').toBeGreaterThanOrEqual(0);
+    const webTree = readme.slice(start + fence.length, readme.indexOf(fence, start + fence.length));
+    expect(webTree).toMatch(
+      /account\/\s+# экран счёта: итоги, вкладки, список операций, окно операции/,
+    );
+
+    // Каждая команда `pnpm <скрипт>`, названная в подразделе, объявлена в корневом package.json.
+    const scripts = readScripts('package.json');
+    const mentioned = [...section.matchAll(/pnpm ([a-z][\w:-]*)/g)].map((match) => match[1]!);
+    expect(mentioned).toEqual(expect.arrayContaining(['dev:api', 'dev:web']));
+    for (const name of mentioned) {
+      expect(scripts[name], `скрипт ${name}`).toBeDefined();
+    }
+  });
+});
+
 describe('Корневые скрипты', () => {
   const scripts = readScripts('package.json');
 

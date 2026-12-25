@@ -2,9 +2,13 @@ import {
   deleteAccountsByAccountId,
   deleteAccountsByAccountIdInvitesByInviteId,
   deleteAccountsByAccountIdMembersByUserId,
+  deleteOperationsByOperationId,
   getAccounts,
+  getAccountsByAccountIdBalances,
   getAccountsByAccountIdInvites,
   getAccountsByAccountIdMembers,
+  getAccountsByAccountIdOperations,
+  getGetAccountsByAccountIdBalancesQueryKey,
   getGetAccountsByAccountIdInvitesQueryKey,
   getGetAccountsQueryKey,
   getGetHealthQueryKey,
@@ -16,29 +20,39 @@ import {
   getPostAuthDevUrl,
   getPostAuthTelegramUrl,
   patchAccountsByAccountId,
+  patchOperationsByOperationId,
   postAccounts,
   postAccountsByAccountIdInvites,
+  postAccountsByAccountIdOperations,
   postAuthDev,
   postAuthTelegram,
   postInvitesJoin,
+  postOperationsByOperationIdTransition,
   useDeleteAccountsByAccountId,
   useDeleteAccountsByAccountIdInvitesByInviteId,
   useDeleteAccountsByAccountIdMembersByUserId,
+  useDeleteOperationsByOperationId,
   useGetAccounts,
+  useGetAccountsByAccountIdBalances,
   useGetAccountsByAccountIdInvites,
   useGetAccountsByAccountIdMembers,
+  useGetAccountsByAccountIdOperations,
   useGetHealth,
   useGetMe,
   usePatchAccountsByAccountId,
+  usePatchOperationsByOperationId,
   usePostAccounts,
   usePostAccountsByAccountIdInvites,
+  usePostAccountsByAccountIdOperations,
   usePostAuthDev,
   usePostAuthTelegram,
   usePostInvitesJoin,
+  usePostOperationsByOperationIdTransition,
 } from './generated';
 import type {
   AccountResponse,
   HealthResponse,
+  OperationResponse,
   TokenResponse,
   UserResponse,
 } from './generated/model';
@@ -302,5 +316,95 @@ describe('сгенерированный клиент: операции совм
     const remove = lastCall(removeFetch);
     expect(remove.url).toBe('/api/accounts/<id>/members/<user>');
     expect(remove.init?.method).toBe('DELETE');
+  });
+});
+
+describe('сгенерированный клиент: операции счёта', () => {
+  it('операции счёта: хуки — функции; список, итоги, создание, изменение, удаление и переход — по адресам контракта', async () => {
+    expect(typeof useGetAccountsByAccountIdOperations).toBe('function');
+    expect(typeof useGetAccountsByAccountIdBalances).toBe('function');
+    expect(typeof usePostAccountsByAccountIdOperations).toBe('function');
+    expect(typeof usePatchOperationsByOperationId).toBe('function');
+    expect(typeof useDeleteOperationsByOperationId).toBe('function');
+    expect(typeof usePostOperationsByOperationIdTransition).toBe('function');
+    expect(getGetAccountsByAccountIdBalancesQueryKey('<id>')).toEqual([
+      '/api/accounts/<id>/balances',
+    ]);
+
+    const lastCall = (fetchMock: { mock: { calls: unknown[][] } }) => {
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit | undefined];
+      return { url, init };
+    };
+
+    const operation: OperationResponse = {
+      id: '<op>',
+      amount: '1.00',
+      type: 'expense',
+      description: null,
+      date: null,
+      group: 'candidate',
+      created_at: '2026-12-20T10:00:00Z',
+    };
+
+    // Список вкладки: группа — параметром строки запроса, Accept — из точки отправки.
+    const listFetch = stubFetch().mockResolvedValue(jsonResponse([], 200));
+    const list = await getAccountsByAccountIdOperations('<id>', { group: 'planned' });
+    const listCall = lastCall(listFetch);
+    expect(listFetch).toHaveBeenCalledTimes(1);
+    expect(listCall.url).toBe('/api/accounts/<id>/operations?group=planned');
+    expect(listCall.init?.method).toBe('GET');
+    expect(new Headers(listCall.init?.headers).get('accept')).toBe('application/json');
+    expect(list.status).toBe(200);
+
+    // Итоги счёта.
+    const balancesFetch = stubFetch().mockResolvedValue(
+      jsonResponse({ balance: '-50.10', projected_balance: '-640.30' }, 200),
+    );
+    await getAccountsByAccountIdBalances('<id>');
+    expect(lastCall(balancesFetch)).toMatchObject({
+      url: '/api/accounts/<id>/balances',
+      init: { method: 'GET' },
+    });
+
+    // Создание: тело — JSON.
+    const createFetch = stubFetch().mockResolvedValue(jsonResponse(operation, 201));
+    const created = await postAccountsByAccountIdOperations('<id>', {
+      amount: '1.00',
+      type: 'expense',
+      group: 'candidate',
+    });
+    const createCall = lastCall(createFetch);
+    expect(createCall.url).toBe('/api/accounts/<id>/operations');
+    expect(createCall.init?.method).toBe('POST');
+    expect(new Headers(createCall.init?.headers).get('content-type')).toBe('application/json');
+    expect(createCall.init?.body).toBe(
+      JSON.stringify({ amount: '1.00', type: 'expense', group: 'candidate' }),
+    );
+    expect(created.data).toEqual<OperationResponse>(operation);
+    expect(created.status).toBe(201);
+
+    // Изменение: PATCH /api/operations/<op>.
+    const updateFetch = stubFetch().mockResolvedValue(jsonResponse(operation, 200));
+    await patchOperationsByOperationId('<op>', { amount: '2.00' });
+    expect(lastCall(updateFetch)).toMatchObject({
+      url: '/api/operations/<op>',
+      init: { method: 'PATCH' },
+    });
+
+    // Удаление: DELETE /api/operations/<op>.
+    const deleteFetch = stubFetch().mockResolvedValue(new Response(null, { status: 204 }));
+    await deleteOperationsByOperationId('<op>');
+    expect(lastCall(deleteFetch)).toMatchObject({
+      url: '/api/operations/<op>',
+      init: { method: 'DELETE' },
+    });
+
+    // Переход: тело — только цель.
+    const transitionFetch = stubFetch().mockResolvedValue(jsonResponse(operation, 200));
+    await postOperationsByOperationIdTransition('<op>', { to: 'planned' });
+    const transitionCall = lastCall(transitionFetch);
+    expect(transitionCall.url).toBe('/api/operations/<op>/transition');
+    expect(transitionCall.init?.method).toBe('POST');
+    expect(transitionCall.init?.body).toBe('{"to":"planned"}');
   });
 });
