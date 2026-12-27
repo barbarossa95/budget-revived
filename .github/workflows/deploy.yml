@@ -1,0 +1,33 @@
+name: Deploy to VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # запуск вручную из интерфейса GitHub
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            set -e
+            APP_DIR=/opt/apps/${{ github.event.repository.name }}
+            if [ ! -d "$APP_DIR/.git" ]; then
+              git clone git@github.com:${{ github.repository }}.git "$APP_DIR"
+            fi
+            cd "$APP_DIR"
+            git fetch origin main && git reset --hard origin/main
+
+            # Всё окружение — из секрета ENV_FILE (шаблон — .env.example);
+            # файл перезаписывается целиком, права — только владельцу.
+            umask 077
+            printf '%s\n' "${{ secrets.ENV_FILE }}" > .env
+
+            docker compose --env-file .env up -d --build --remove-orphans

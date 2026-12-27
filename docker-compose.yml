@@ -1,0 +1,82 @@
+# Продакшн: приложение за Traefik.
+# Нужны внешняя сеть traefik-public и .env в корне репозитория (шаблон — .env.example):
+# DOMAIN читает этот файл, а сервис api получает его же содержимое переменными окружения.
+# Команда запуска: docker compose up -d --build
+# Приложение: https://budget.${DOMAIN}; API — тот же домен, путь /api.
+
+name: budget
+
+services:
+  api:
+    container_name: budget-api
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # В prod переменная обязательна. Веб-клиент и API на одном домене — междоменных
+      # запросов нет; источник задаётся для явности.
+      CORS_ORIGINS: https://budget.${DOMAIN:?DOMAIN must be set}
+    volumes:
+      - api-data:/app/data # база SQLite
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - traefik-public
+    labels:
+      - 'traefik.enable=true'
+      # Domain the app is served on
+      # Тот же домен, что у веб-клиента: правило с PathPrefix длиннее, у него приоритет —
+      # /api уходит в API, остальное — веб-клиенту.
+      - 'traefik.http.routers.budget-api.rule=Host(`budget.${DOMAIN:?DOMAIN must be set}`) && PathPrefix(`/api`)'
+      - 'traefik.http.routers.budget-api.entrypoints=websecure'
+      - 'traefik.http.routers.budget-api.tls.certresolver=letsencrypt'
+      # Port the app listens on INSIDE the container
+      - 'traefik.http.services.budget-api.loadbalancer.server.port=8000'
+
+  web:
+    container_name: budget-web
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - traefik-public
+    labels:
+      - 'traefik.enable=true'
+      # Domain the app is served on
+      - 'traefik.http.routers.budget-web.rule=Host(`budget.${DOMAIN:?DOMAIN must be set}`)'
+      - 'traefik.http.routers.budget-web.entrypoints=websecure'
+      - 'traefik.http.routers.budget-web.tls.certresolver=letsencrypt'
+      # Port the app listens on INSIDE the container
+      - 'traefik.http.services.budget-web.loadbalancer.server.port=3000'
+
+networks:
+  traefik-public:
+    external: true
+
+volumes:
+  api-data: {}

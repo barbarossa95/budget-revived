@@ -147,6 +147,8 @@ uv run --directory apps/api alembic revision --autogenerate -m "тема"  # с�
 Модели описаны в `apps/api/app/models`, адрес базы берётся из `DATABASE_URL`. Новая миграция
 сразу приводится к правилам линтера и форматирования проекта (хуки в `alembic.ini`).
 
+В продакшне миграции применяет контейнер API перед стартом сервера (см. «Развёртывание» ниже).
+
 ## Аутентификация
 
 Отдельного логина с паролем нет: личность пользователя подтверждает Telegram. Браузер
@@ -743,7 +745,61 @@ pnpm openapi:export
 ошибки; вызов `fetch` в остальном коде запрещён линтером. Типы API не пишутся руками: изменился контракт —
 клиент перегенерируется, а устаревшее обращение к полю или операции ловит проверка типов.
 
+## Развёртывание
+
+Продакшн — два образа Docker за Traefik на одном домене: веб-клиент открывается на
+`https://budget.<домен>`, API обслуживает тот же домен по пути `/api`. Как и в разработке через
+прокси сервера разработки, браузер обращается к API общего источника — междоменных запросов и
+настройки CORS нет, адрес API в сборку веб-клиента не зашит.
+
+| Файл                           | Назначение                                                                                          |
+| ------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `apps/api/Dockerfile`          | образ API: зависимости строго по `uv.lock`; перед стартом применяет миграции, затем один uvicorn    |
+| `apps/web/Dockerfile`          | образ веб-клиента: сборка `dist` и статический сервер (`serve`), маршруты клиента отдают index.html |
+| `docker-compose.yml`           | сервисы `api` и `web`, том с базой, метки Traefik                                                  |
+| `.env.example`                 | шаблон продакшн-окружения: `DOMAIN` и настройки API                                                 |
+| `.github/workflows/deploy.yml` | деплой на сервер по push в `main`                                                                  |
+| `.dockerignore`                | что не попадает в сборку образов: `.env`, база, зависимости, артефакты                             |
+
+**Окружение.** На сервере в корне репозитория лежит `.env` по образцу `.env.example`: `DOMAIN`
+(домен сайта без префикса `budget`) и обязательные в `prod` настройки API — `TELEGRAM_BOT_TOKEN`,
+`TELEGRAM_BOT_UPDATES=polling` и `JWT_SECRET`. Сервис `api` получает файл переменными окружения
+(`env_file`); в образ файла `.env` нет. `CORS_ORIGINS` задаёт `docker-compose.yml` из `DOMAIN`.
+Файл содержит секреты: в git он не попадает, в сборку образов — тоже (`.dockerignore`).
+
+**Деплой.** Push в `main` запускает workflow «Deploy to VPS» (запускается и вручную): по SSH
+сервер обновляет копию репозитория в `/opt/apps/budget-revived`, записывает `.env` целиком из
+секрета `ENV_FILE` и выполняет `docker compose up -d --build`. Секреты окружения `prod`:
+`SSH_HOST`, `SSH_USER`, `SSH_PRIVATE_KEY` и `ENV_FILE` — содержимое `.env` целиком. На сервере
+должны быть внешняя сеть `traefik-public` (entrypoint `websecure`, `certresolver=letsencrypt`)
+и доступ к репозиторию по SSH; имя `budget.<домен>` — в DNS.
+
+**База.** SQLite лежит в именованном томе `budget_api-data` (`/app/data` в контейнере) и
+переживает пересборку контейнеров. Контейнер `budget-api` перед стартом сервера выполняет
+`alembic upgrade head` — приложение само миграции при старте не применяет. `docker compose down -v`
+удаляет том вместе с базой; копия на всякий случай:
+
+```sh
+docker run --rm -v budget_api-data:/data -v "$PWD:/backup" alpine tar czf /backup/budget-$(date +%F).tar.gz -C /data .
+```
+
+После деплоя:
+
+```sh
+curl -s https://budget.<домен>/api/health
+# {"status":"ok","database":"ok"}
+```
+
 ## Структура репозитория
+
+```
+.
+├── .dockerignore                # что не попадает в сборку образов: .env, база, зависимости, артефакты
+├── .env.example                 # шаблон продакшн-окружения сервера: DOMAIN и настройки API
+├── .github/workflows/           # деплой на сервер по push в main
+├── docker-compose.yml           # продакшн: сервисы api и web за Traefik, том с базой
+└── apps/                        # apps/api и apps/web — ниже
+```
 
 ```
 apps/api
@@ -757,6 +813,7 @@ apps/api
 │   └── schemas/    # модели запросов и ответов API (pydantic)
 ├── alembic/        # миграции; env.py берёт адрес базы из настроек приложения
 ├── tests/
+├── Dockerfile      # образ API (продакшн): перед стартом применяет миграции и запускает uvicorn
 └── openapi.json    # контракт API
 ```
 
@@ -766,6 +823,7 @@ apps/web
 ├── index.html      # lang="ru", viewport-fit=cover
 ├── vite.config.ts  # порт 5173, прокси /api, конфигурация Vitest
 ├── orval.config.ts # генерация клиента из apps/api/openapi.json
+├── Dockerfile      # образ веб-клиента (продакшн): сборка dist и статический сервер
 ├── eslint.config.js, .prettierrc, .prettierignore
 └── src/
     ├── main.tsx    # провайдеры (TanStack Query, antd, роутер) и граница ошибок
