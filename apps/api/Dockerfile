@@ -6,7 +6,7 @@
 # сообщений бота идёт в процессе приложения (README, «Один процесс»).
 
 # Версия uv — та же, что в локальной разработке: `uv sync --locked` ведёт себя одинаково.
-FROM python:3.13-slim-bookworm
+FROM python:3.13-slim
 COPY --from=ghcr.io/astral-sh/uv:0.12.7 /uv /uvx /bin/
 # UV_PYTHON_PREFERENCE=only-system — Python берётся из образа, uv не загружает свой.
 # UV_LINK_MODE=copy — кэш смонтирован отдельным томом, жёсткие ссылки из него невозможны.
