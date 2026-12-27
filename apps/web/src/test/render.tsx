@@ -70,6 +70,7 @@ const createSignedInSession = (queryClient: QueryClient, user: UserResponse): vo
  * `fetch` подменяется заглушкой по умолчанию (сетевой сбой, как в браузере без соединения),
  * если тест не подменил его раньше: реальная сеть из тестов недоступна. Тест, которому нужен
  * особый ответ, ставит свою заглушку (`vi.stubGlobal('fetch', …)`) до вызова `renderApp`.
+ * То же для `window.open` (jsdom его не реализует): по умолчанию — отказ во вкладке.
  * Созданный `QueryClient` возвращается — тест может проверить умолчания или кэш.
  */
 export function renderApp(ui: ReactElement, options: RenderAppOptions = {}) {
@@ -85,6 +86,13 @@ export function renderApp(ui: ReactElement, options: RenderAppOptions = {}) {
       'fetch',
       vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Failed to fetch')),
     );
+  }
+
+  // jsdom не реализует `window.open` (печатает «Not implemented»): заглушка по умолчанию —
+  // `null`, как при блокировщике всплывающих окон. Тесту, которому нужна вкладка, ставит
+  // свою заглушку (`stubWindowOpen`) до вызова `renderApp`.
+  if (!vi.isMockFunction(globalThis.open)) {
+    vi.stubGlobal('open', vi.fn<typeof open>().mockReturnValue(null));
   }
 
   const view = render(

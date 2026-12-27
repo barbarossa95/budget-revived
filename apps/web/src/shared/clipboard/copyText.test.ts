@@ -1,6 +1,7 @@
 import { copyText } from './copyText';
 
-const LINK = 'https://t.me/budgen_test_bot/app?startapp=t';
+/** Ссылка-приглашение — текст, который окно совместного доступа даёт скопировать. */
+const LINK = 'http://localhost:3000/join/t';
 
 /** Ставит или убирает `navigator.clipboard` (в jsdom его нет) и возвращает снятие заглушки. */
 const stubClipboard = (writeText: (() => Promise<void>) | undefined): (() => void) => {

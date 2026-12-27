@@ -144,10 +144,13 @@ describe('Окно «Участники счёта»', () => {
 
       await user.dblClick(withinDialog().getByRole('button', { name: 'Пригласить по ссылке' }));
 
-      // Вид ссылки: веб-ссылка (имя бота не задано), срок, предупреждение, «Скопировать».
+      // Вид ссылки: единственная ссылка — веб-адрес источника (Telegram-ссылки нет), срок,
+      // предупреждение, «Скопировать».
       expect(await screen.findByText('Ссылка приглашения')).toBeInTheDocument();
       const link = `${window.location.origin}/join/t`;
       expect(screen.getByText(link)).toHaveClass('sharing-link');
+      expect(dialog().querySelectorAll('.sharing-link')).toHaveLength(1);
+      expect(dialog().textContent).not.toMatch(/t\.me\/|startapp=/);
       expect(
         screen.getByText(`Ссылка действует до ${formatInviteMoment(INVITE.expires_at)}`),
       ).toBeInTheDocument();

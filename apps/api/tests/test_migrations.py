@@ -17,6 +17,7 @@ from app.core.db import PRIVATE_DIRECTORY_MODE, Database
 from app.models.account import Account, AccountShare
 from app.models.account_invite import AccountInvite
 from app.models.operation import Operation
+from app.models.telegram_login_request import LoginRequest
 from app.models.user import User
 from tests.helpers import (
     ALEMBIC_DIR,
@@ -31,13 +32,15 @@ from tests.helpers import (
 )
 
 # Таблицы чистой базы после `upgrade head`: служебная таблица Alembic и таблицы ревизий
-# (`users`, `accounts`, `account_invites`, `account_shares`, `operations`) — по имени.
+# (`users`, `accounts`, `account_invites`, `account_shares`, `operations`,
+# `telegram_login_requests`) — по имени.
 TABLES_AT_HEAD = [
     "account_invites",
     "account_shares",
     "accounts",
     "alembic_version",
     "operations",
+    "telegram_login_requests",
     "users",
 ]
 
@@ -486,11 +489,11 @@ async def test_timestamps_of_migrated_accounts_are_read_as_aware_utc(tmp_path: P
     assert stored.updated_at == datetime(2000, 1, 1, 6, 30, tzinfo=UTC)
 
 
-def test_downgrade_previous_revision_removes_operations_table(tmp_path: Path) -> None:
-    """Откат ревизии операций (`downgrade -1`) удаляет только `operations`, оставляя
-    таблицы совместного доступа, счетов и пользователей; откат до ревизии счетов
-    (`downgrade fb07b37c0154`) снимает ещё и таблицы совместного доступа; повторное
-    применение возвращает все таблицы."""
+def test_downgrade_previous_revisions_remove_their_tables(tmp_path: Path) -> None:
+    """Откат последней ревизии (`downgrade -1`) удаляет только `telegram_login_requests`;
+    следующий откат — ревизию операций, оставляя таблицы совместного доступа, счетов и
+    пользователей; откат до ревизии счетов (`downgrade fb07b37c0154`) снимает ещё и
+    таблицы совместного доступа; повторное применение возвращает все таблицы."""
     database_file = tmp_path / "operations-downgrade" / "app.db"
     url = sqlite_url(database_file)
     assert run_alembic(url, "upgrade", "head").returncode == 0
@@ -500,7 +503,14 @@ def test_downgrade_previous_revision_removes_operations_table(tmp_path: Path) ->
 
     assert reverted.returncode == 0, reverted.stderr
     assert sqlite_tables(database_file) == [
-        table for table in TABLES_AT_HEAD if table != "operations"
+        table for table in TABLES_AT_HEAD if table != "telegram_login_requests"
+    ]
+
+    reverted = run_alembic(url, "downgrade", "-1")
+
+    assert reverted.returncode == 0, reverted.stderr
+    assert sqlite_tables(database_file) == [
+        table for table in TABLES_AT_HEAD if table not in ("operations", "telegram_login_requests")
     ]
 
     reverted = run_alembic(url, "downgrade", "fb07b37c0154")
@@ -734,6 +744,55 @@ def test_operations_table_matches_the_model(tmp_path: Path) -> None:
     assert "ix_operations_account_id" in table_indexes(database_file, "operations")
 
 
+# --- Таблица запросов на вход: ревизия `create telegram login requests` ---
+
+# Колонки `telegram_login_requests` после миграции: имя, тип, обязательность, значение
+# по умолчанию. Значений по умолчанию в базе нет — метки времени задаёт приложение
+# (осознанные, в UTC); до подтверждения и потребления `approved_at`, `used_at`,
+# `telegram_id` и `name` — `NULL`.
+TELEGRAM_LOGIN_REQUESTS_COLUMNS = [
+    ("id", "CHAR(32)", 1, None),
+    ("token_hash", "VARCHAR(64)", 1, None),
+    ("secret_hash", "VARCHAR(64)", 1, None),
+    ("status", "VARCHAR(8)", 1, None),
+    ("created_at", "DATETIME", 1, None),
+    ("expires_at", "DATETIME", 1, None),
+    ("approved_at", "DATETIME", 0, None),
+    ("used_at", "DATETIME", 0, None),
+    ("telegram_id", "BIGINT", 0, None),
+    ("name", "VARCHAR(255)", 0, None),
+]
+
+
+def test_login_requests_table_matches_the_model(tmp_path: Path) -> None:
+    """Ревизия запросов на вход создаёт таблицу, описанную моделью: колонки и типы
+    (`pragma_table_info`), первичный ключ и уникальность хеша токена по соглашению `Base`,
+    индекс по сроку действия и ни одного внешнего ключа (в определении таблицы и в
+    `pragma foreign_key_list`)."""
+    database_file = tmp_path / "login-requests-schema" / "app.db"
+    assert run_alembic(sqlite_url(database_file), "upgrade", "head").returncode == 0
+    dialect = sqlite.dialect()
+    table = "telegram_login_requests"
+
+    assert table_columns(database_file, table) == TELEGRAM_LOGIN_REQUESTS_COLUMNS
+    model_types = {
+        column.name: column.type.compile(dialect=dialect)
+        for column in LoginRequest.__table__.columns
+    }
+    columns = table_columns(database_file, table)
+    assert {name: kind for name, kind, _, _ in columns} == model_types
+
+    definition = table_definition(database_file, table)
+    assert "CONSTRAINT pk_telegram_login_requests PRIMARY KEY (id)" in definition
+    assert "CONSTRAINT uq_telegram_login_requests_token_hash UNIQUE (token_hash)" in definition
+    assert unique_constraint_columns(database_file, table) == {"token_hash"}
+    assert " FOREIGN KEY" not in definition
+    assert foreign_keys(database_file, table) == []
+    # Индекс есть среди прочих (автоматических — у первичного ключа и уникального
+    # ограничения), но не утверждается единственным.
+    assert "ix_telegram_login_requests_expires_at" in table_indexes(database_file, table)
+
+
 def test_alembic_ini_is_ascii_only() -> None:
     """Alembic читает ini в кодировке локали: при `LC_ALL=C` не-ASCII комментарий
     ломает любую команду."""
@@ -792,8 +851,8 @@ def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
 
     # 1. Первая миграция по новой модели применима сразу после генерации. Вместе с
     #    однодневной моделью создаются и таблицы приложения (`users`, `accounts`,
-    #    `account_invites`, `account_shares`, `operations`): `env.py` импортирует модели
-    #    приложения.
+    #    `account_invites`, `account_shares`, `operations`, `telegram_login_requests`):
+    #    `env.py` импортирует модели приложения.
     write_model(sandbox, PROBE_MODEL_V1)
     created = run_with_model(sandbox, url, "revision", "--autogenerate", "-m", "create probe")
     assert created.returncode == 0, created.stderr
@@ -814,6 +873,7 @@ def test_autogenerated_revisions_apply_cleanly_and_alter_table_in_batch_mode(
         "alembic_version",
         "operations",
         "probe",
+        "telegram_login_requests",
         "users",
     ]
     assert table_columns(database_file, "probe") == PROBE_COLUMNS_V1

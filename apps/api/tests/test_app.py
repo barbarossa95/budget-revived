@@ -232,6 +232,7 @@ def make_route(path: str, method: str = "GET") -> APIRoute:
     [
         ("GET", "/api/health", "getHealth"),
         ("POST", "/api/auth/telegram", "postAuthTelegram"),
+        ("POST", "/api/auth/telegram/poll", "postAuthTelegramPoll"),
         ("GET", "/api/accounts/{account_id}", "getAccountsByAccountId"),
         ("PATCH", "/api/accounts/{account_id}", "patchAccountsByAccountId"),
         ("DELETE", "/api/operations/{operation_id}", "deleteOperationsByOperationId"),
@@ -294,6 +295,7 @@ def test_adding_routes_keeps_existing_operation_ids() -> None:
     assert before == {
         ("/api/health", "get"): "getHealth",
         ("/api/auth/telegram", "post"): "postAuthTelegram",
+        ("/api/auth/telegram/poll", "post"): "postAuthTelegramPoll",
         ("/api/auth/dev", "post"): "postAuthDev",
         ("/api/me", "get"): "getMe",
         ("/api/accounts", "get"): "getAccounts",
@@ -326,3 +328,22 @@ def test_adding_routes_keeps_existing_operation_ids() -> None:
         ("/api/probes/{probe_id}", "get"): "getProbesByProbeId",
     }
     assert len(set(after.values())) == len(after)
+
+
+def test_authentication_routes_are_registered_in_login_order() -> None:
+    """Порядок маршрутов входа задаёт порядок операций в контракте: создание запроса,
+    получение токена по запросу, заглушка разработки, `/api/me`."""
+    schema = make_app(app_env="test").openapi()
+
+    auth_operations = [
+        (path, method)
+        for path, path_item in schema["paths"].items()
+        for method in path_item
+        if path.startswith("/api/auth") or path == "/api/me"
+    ]
+    assert auth_operations == [
+        ("/api/auth/telegram", "post"),
+        ("/api/auth/telegram/poll", "post"),
+        ("/api/auth/dev", "post"),
+        ("/api/me", "get"),
+    ]

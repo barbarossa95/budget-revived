@@ -1,20 +1,21 @@
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation, useNavigate } from 'react-router';
 
 import { App } from '../../app/App';
-import { LOGIN_HEADING, SIGNING_IN_MESSAGE } from '../../app/auth/messages';
 import { SERVER_UNREACHABLE_MESSAGE } from '../../shared/api/errors';
-import type { TokenResponse, UserResponse } from '../../shared/api/generated/model';
-import { getTelegramInitData } from '../../shared/telegram/telegramBridge';
 import { CASH, FAMILY, accountsResponse } from '../../test/accounts';
 import {
-  TEST_INIT_DATA,
+  advanceTimers,
   authorizationOf,
   jsonResponse,
+  loginRequestResponse,
+  meResponse,
   requestedUrls,
   requestsTo,
   stubFetch,
+  stubWindowOpen,
+  tokenResponse,
 } from '../../test/auth';
 import {
   BALANCES_PATH,
@@ -92,48 +93,39 @@ const stubAccountsList = ({
 };
 
 afterEach(() => {
-  // Заглушке моста возвращается умолчание (обычный браузер).
-  vi.mocked(getTelegramInitData).mockReturnValue(null);
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe('Маршрут /accounts/<id> и разрешение счёта', () => {
-  it('Маршрут без входа и вход по прямой ссылке: без сессии — экран входа без имени счёта, нижней навигации и запроса списка; после входа по данным Telegram — тот же адрес, GET /api/accounts с Authorization, оболочка и имя «Наличные»', async () => {
-    // Окружение Telegram: вход выполняется автоматически по данным моста.
-    vi.mocked(getTelegramInitData).mockReturnValue(TEST_INIT_DATA);
-    const user: UserResponse = { id: 'u-1', name: 'Иван Петров', telegram_id: 1 };
-    const token: TokenResponse = {
-      access_token: 'account-session',
-      expires_in: 604800,
-      token_type: 'Bearer',
-      user,
-    };
-    // Вход висит, пока тест не отпустит ответ; затем — запрос пользователя и список счетов.
-    let releaseLogin!: (response: Response) => void;
+  it('Маршрут без входа и вход по прямой ссылке: без сессии — экран входа без имени счёта, нижней навигации и запроса списка; после входа по ссылке бота — тот же адрес, GET /api/accounts с Authorization, оболочка и имя «Наличные»', async () => {
+    vi.useFakeTimers();
+    stubWindowOpen();
+    // Вход по ссылке бота отвечает сразу: создание запроса → опрос с токеном → текущий пользователь;
+    // прочие адреса — заглушки счёта.
     const fetchMock = stubAccountsList();
-    fetchMock.mockImplementationOnce(
-      () =>
-        new Promise<Response>((resolve) => {
-          releaseLogin = resolve;
-        }),
-    );
-    fetchMock.mockImplementationOnce(() => Promise.resolve(jsonResponse(user, 200)));
+    fetchMock
+      .mockImplementationOnce(() => Promise.resolve(loginRequestResponse()))
+      .mockImplementationOnce(() =>
+        Promise.resolve(tokenResponse({ access_token: 'account-session' })),
+      )
+      .mockImplementationOnce(() => Promise.resolve(meResponse()));
     renderCashPage(false);
 
     // Без сессии — экран входа: ни оболочки с навигацией, ни имени счёта, ни запроса списка.
-    expect(screen.getByText(SIGNING_IN_MESSAGE)).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 1, name: LOGIN_HEADING })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Вход' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Войти через Telegram' })).toBeEnabled();
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     expect(screen.queryByText(CASH.name)).not.toBeInTheDocument();
-    await waitFor(() => expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/auth/telegram'));
-    expect(requestsTo(fetchMock, LIST)).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Войти через Telegram' }));
+    await advanceTimers(1);
+    await advanceTimers(2_000);
+    await advanceTimers(1);
 
     // Вход выполнен: адрес тот же, экран счёта — внутри оболочки.
-    await act(async () => {
-      releaseLogin(jsonResponse(token, 200));
-    });
-
-    expect(await screen.findByRole('heading', { level: 1, name: CASH.name })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: CASH.name })).toBeInTheDocument();
     expect(currentPath()).toHaveTextContent(CASH_PATH);
     expect(screen.getByRole('navigation')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: BACK_TO_ACCOUNTS })).toHaveAttribute(
@@ -141,7 +133,7 @@ describe('Маршрут /accounts/<id> и разрешение счёта', () 
       '/accounts',
     );
     expect(requestsTo(fetchMock, LIST)).toHaveLength(1);
-    expect(authorizationOf(requestsTo(fetchMock, LIST)[0]?.[1])).toMatch(/^Bearer \S+$/);
+    expect(authorizationOf(requestsTo(fetchMock, LIST)[0]?.[1])).toBe('Bearer account-session');
   });
 
   it('Счёт не найден: в ответе списка нет счёта с идентификатором из адреса — «Счёт не найден», пояснение и «К счетам» без запросов операций и итогов; после «К счетам» открыт /accounts', async () => {

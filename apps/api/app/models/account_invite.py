@@ -1,9 +1,7 @@
-"""Приглашение к счёту: модель таблицы `account_invites`, функции токена приглашения
-(генерация и хеш), доступ к данным (подсчёт, создание, список, отзыв, поиск по токену)
-и присоединение по приглашению — запись участника счёта."""
+"""Приглашение к счёту: модель таблицы `account_invites`, доступ к данным (подсчёт, создание,
+список, отзыв, поиск по токену) и присоединение по приглашению — запись участника счёта.
+Токен приглашения — общий токен приложения (`app/core/tokens.py`)."""
 
-import hashlib
-import secrets
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -15,15 +13,10 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.tokens import TOKEN_HASH_LENGTH, generate_token, hash_token
 from app.models.account import AccountShare
 from app.models.base import Base, UTCDateTime, utc_now
 
-# Число случайных байтов токена: 256 бит энтропии. `secrets.token_urlsafe` кодирует их
-# 43 символами алфавита `A–Z a–z 0–9 - _` (без `=`) — токен вставляется в путь
-# `/join/<token>` и в параметр `startapp` ссылки Telegram без кодирования.
-INVITE_TOKEN_BYTES = 32
-# Длина шестнадцатеричного дайджеста SHA-256 — ширина колонки `token_hash`.
-INVITE_TOKEN_HASH_LENGTH = 64
 # Правило продукта: у одного счёта не более 20 активных (не отозванных и не истёкших)
 # приглашений. Константа, а не настройка: срок приглашения меняют при эксплуатации,
 # предел — правило. Сверх предела создание приглашения отвечает 409.
@@ -50,7 +43,7 @@ class AccountInvite(Base):
         ForeignKey("accounts.id", ondelete="CASCADE"), index=True
     )
     # Уникальность дайджеста держит база (`uq_account_invites_token_hash`).
-    token_hash: Mapped[str] = mapped_column(String(INVITE_TOKEN_HASH_LENGTH), unique=True)
+    token_hash: Mapped[str] = mapped_column(String(TOKEN_HASH_LENGTH), unique=True)
     # Владелец, создавший приглашение (диагностика; в ответы не входит).
     created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
@@ -59,18 +52,10 @@ class AccountInvite(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
-def generate_invite_token() -> str:
-    """Случайный токен приглашения: 43 символа `A–Z a–z 0–9 - _`, 256 бит энтропии."""
-    return secrets.token_urlsafe(INVITE_TOKEN_BYTES)
-
-
-def hash_invite_token(token: str) -> str:
-    """Дайджест токена для хранения и поиска: SHA-256, 64 младших шестнадцатеричные цифры.
-
-    Соль и медленная функция не нужны: токен — не пароль, а равномерно случайные 256 бит,
-    к которым неприменимы перебор по словарю и радужные таблицы.
-    """
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+# Токен приглашения генерируется и хешируется общими помощниками — теми же, что и токен
+# запроса на вход. Прежние имена оставлены: их используют маршруты и тесты приглашений.
+generate_invite_token = generate_token
+hash_invite_token = hash_token
 
 
 def _active_conditions(now: datetime) -> list[ColumnElement[bool]]:

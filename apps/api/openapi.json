@@ -277,6 +277,75 @@
         "title": "InviteResponse",
         "type": "object"
       },
+      "LoginPendingResponse": {
+        "description": "Запрос на вход ещё ожидает подтверждения в Telegram.",
+        "properties": {
+          "status": {
+            "const": "pending",
+            "default": "pending",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "LoginPendingResponse",
+        "type": "object"
+      },
+      "LoginPollRequest": {
+        "description": "Тело получения токена доступа: токен и секрет из ответа создания запроса на вход.",
+        "properties": {
+          "login_token": {
+            "description": "Токен запроса на вход (`login_token` ответа создания).",
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "title": "Login Token",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Секрет запроса на вход (`secret` ответа создания).",
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "title": "Secret",
+            "type": "string"
+          }
+        },
+        "required": [
+          "login_token",
+          "secret"
+        ],
+        "title": "LoginPollRequest",
+        "type": "object"
+      },
+      "LoginRequestResponse": {
+        "description": "Запрос на вход создан: токен, секрет и ссылка для Telegram.\n\nОткрытые значения показываются только в этом ответе — в базе хранятся их дайджесты.\nВсе поля обязательные и без значений по умолчанию: ответ строится целиком.",
+        "properties": {
+          "deep_link": {
+            "description": "Глубокая ссылка бота `https://t.me/<имя бота>?start=<login_token>`: её открывают в Telegram и нажимают «Начать».",
+            "title": "Deep Link",
+            "type": "string"
+          },
+          "expires_in": {
+            "description": "Срок действия запроса в секундах с момента создания.",
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "login_token": {
+            "description": "Токен запроса на вход: входит в ссылку и передаётся боту сообщением `/start <login_token>`.",
+            "title": "Login Token",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Секрет запроса на вход: передаётся только в теле `POST /api/auth/telegram/poll`.",
+            "title": "Secret",
+            "type": "string"
+          }
+        },
+        "required": [
+          "login_token",
+          "secret",
+          "deep_link",
+          "expires_in"
+        ],
+        "title": "LoginRequestResponse",
+        "type": "object"
+      },
       "MemberListResponse": {
         "description": "Владелец и участники счёта: владелец первым, далее по времени присоединения.",
         "items": {
@@ -548,22 +617,6 @@
           }
         },
         "title": "OperationUpdateRequest",
-        "type": "object"
-      },
-      "TelegramLoginRequest": {
-        "description": "Тело входа: данные `initData` Mini App в том виде, в каком их прислал Telegram.",
-        "properties": {
-          "init_data": {
-            "maxLength": 8192,
-            "minLength": 1,
-            "title": "Init Data",
-            "type": "string"
-          }
-        },
-        "required": [
-          "init_data"
-        ],
-        "title": "TelegramLoginRequest",
         "type": "object"
       },
       "TokenResponse": {
@@ -1076,7 +1129,7 @@
         "summary": "Активные приглашения"
       },
       "post": {
-        "description": "Создаёт приглашение к счёту, которым владеет пользователь. Тела запроса нет.\n\nТокен показывается только в этом ответе и повторно недоступен: в базе хранится его\nхеш. Ссылку составляет клиент — `<origin>/join/<token>` или\n`https://t.me/<bot_username>/app?startapp=<token>`. Приглашение действует\n`INVITE_EXPIRES_SECONDS` секунд и принимается любым числом пользователей до отзыва.\nКогда активных приглашений счёта уже 20, ответ — 409.",
+        "description": "Создаёт приглашение к счёту, которым владеет пользователь. Тела запроса нет.\n\nТокен показывается только в этом ответе и повторно недоступен: в базе хранится его\nхеш. Ссылку составляет клиент — `<origin>/join/<token>`. Приглашение действует\n`INVITE_EXPIRES_SECONDS` секунд и принимается любым числом пользователей до отзыва.\nКогда активных приглашений счёта уже 20, ответ — 409.",
         "operationId": "postAccountsByAccountIdInvites",
         "parameters": [
           {
@@ -1566,7 +1619,7 @@
     },
     "/api/auth/dev": {
       "post": {
-        "description": "Заглушка входа без Telegram для локальной разработки: создаёт или обновляет пользователя с заданным `telegram_id` и выдаёт токен доступа — в той же форме, что и `POST /api/auth/telegram`. Отвечает 404, пока одновременно не заданы `APP_ENV=dev` и `DEV_AUTH_ENABLED=true`.",
+        "description": "Заглушка входа без Telegram для локальной разработки: создаёт или обновляет пользователя с заданным `telegram_id` и выдаёт токен доступа — в той же форме, что и успешный ответ `POST /api/auth/telegram/poll`. Отвечает 404, пока одновременно не заданы `APP_ENV=dev` и `DEV_AUTH_ENABLED=true`.",
         "operationId": "postAuthDev",
         "requestBody": {
           "content": {
@@ -1625,13 +1678,52 @@
     },
     "/api/auth/telegram": {
       "post": {
-        "description": "Проверяет подпись и свежесть `initData` Mini App, создаёт или обновляет пользователя\nи выдаёт токен доступа.\n\nЛюбой отказ — один и тот же 401: причина (код) пишется в журнал и не раскрывается\nклиенту. Без токена бота вход закрыт (fail closed).",
+        "description": "Создаёт запрос на вход через Telegram и возвращает его токен, секрет, глубокую ссылку бота и срок действия. Тела запроса нет.\n\nСсылку открывают в браузере: в Telegram нажимают «Начать», и бот привязывает запрос к аккаунту отправителя. Затем токен доступа получают вызовом `POST /api/auth/telegram/poll` с токеном и секретом. Открытые значения показываются только в этом ответе — в базе хранятся их дайджесты.\n\nОтвечает 503, пока бот не принимает сообщения: токен бота не задан, опрос сообщений выключен или не идёт.",
         "operationId": "postAuthTelegram",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginRequestResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Тело запроса превышает 64 КиБ"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Вход через Telegram недоступен"
+          }
+        },
+        "summary": "Запрос на вход через Telegram"
+      }
+    },
+    "/api/auth/telegram/poll": {
+      "post": {
+        "description": "Отдаёт токен доступа по подтверждённому запросу на вход — один раз.\n\nПока запрос ожидает подтверждения в Telegram, отвечает 202 с `{\"status\": \"pending\"}`; после подтверждения — 200 с токеном доступа. Один и тот же 410 — для неизвестного токена, неверного секрета, истёкшего срока и повторного использования.",
+        "operationId": "postAuthTelegramPoll",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TelegramLoginRequest"
+                "$ref": "#/components/schemas/LoginPollRequest"
               }
             }
           },
@@ -1648,7 +1740,17 @@
             },
             "description": "Successful Response"
           },
-          "401": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginPendingResponse"
+                }
+              }
+            },
+            "description": "Запрос на вход ожидает подтверждения в Telegram"
+          },
+          "410": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1656,7 +1758,7 @@
                 }
               }
             },
-            "description": "Недействительные данные входа Telegram"
+            "description": "Запрос на вход истёк или неизвестен"
           },
           "413": {
             "content": {
@@ -1679,7 +1781,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Вход по данным Telegram"
+        "summary": "Получение токена доступа по запросу на вход"
       }
     },
     "/api/health": {

@@ -62,10 +62,15 @@ def make_test_settings(**overrides: Any) -> Settings:
         "cors_origins": list(DEFAULT_CORS_ORIGINS),
         "log_level": "WARNING",
         "telegram_bot_token": TEST_BOT_TOKEN,
+        "telegram_bot_updates": "off",
         "jwt_secret": TEST_JWT_SECRET,
         "dev_auth_enabled": False,
     }
     values.update(overrides)
+    if values["app_env"] == "prod" and "telegram_bot_updates" not in overrides:
+        # В `prod` с токеном бота опрос обязателен — иначе lifespan остановит приложение;
+        # сессия Bot API в тестах подменена (автоматическая фикстура в conftest.py).
+        values["telegram_bot_updates"] = "polling"
     return settings(**values)
 
 
@@ -88,7 +93,8 @@ def child_environment(**variables: str) -> dict[str, str]:
     for name in (
         "CORS_ORIGINS",
         "TELEGRAM_BOT_TOKEN",
-        "TELEGRAM_INIT_DATA_MAX_AGE_SECONDS",
+        "TELEGRAM_BOT_UPDATES",
+        "TELEGRAM_LOGIN_REQUEST_TTL_SECONDS",
         "JWT_SECRET",
         "JWT_EXPIRES_SECONDS",
         "INVITE_EXPIRES_SECONDS",

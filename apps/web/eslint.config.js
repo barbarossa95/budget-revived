@@ -10,11 +10,11 @@ import tseslint from 'typescript-eslint';
 const FETCH_ONLY_IN_MUTATOR =
   'Запросы к API отправляются только через src/shared/api/mutator.ts (сгенерированный клиент).';
 
-// Среда Telegram доступна приложению только через модуль моста
-// `src/shared/telegram/telegramBridge.ts`: прямой импорт пакетов SDK Telegram в остальном
-// коде запрещён (в тестах мост заменён заглушкой). Ограничены и импорты типов.
-const TELEGRAM_ONLY_IN_BRIDGE =
-  'Telegram доступен только через src/shared/telegram/telegramBridge.ts.';
+// Приложение — обычное веб-приложение: вход идёт по ссылке бота через API, а не через среду
+// Telegram, поэтому клиент не использует SDK Telegram. Пакеты SDK удалены из зависимостей,
+// а правило не даёт вернуть их случайно — оно действует на любой файл `src`. Ограничены
+// и импорты типов: для них пакет тоже пришлось бы установить.
+const NO_TELEGRAM_SDK = 'Клиент не использует SDK Telegram: вход — по ссылке бота через API.';
 
 export default tseslint.config(
   // Сгенерированный клиент пересобирается из контракта, `dist` — артефакт сборки.
@@ -41,7 +41,7 @@ export default tseslint.config(
       ],
       'no-restricted-imports': [
         'error',
-        { patterns: [{ regex: '^@telegram-apps/', message: TELEGRAM_ONLY_IN_BRIDGE }] },
+        { patterns: [{ regex: '^@telegram-apps/', message: NO_TELEGRAM_SDK }] },
       ],
     },
   },
@@ -50,13 +50,6 @@ export default tseslint.config(
     rules: {
       'no-restricted-globals': 'off',
       'no-restricted-syntax': 'off',
-    },
-  },
-  {
-    // Единственный модуль, которому разрешён импорт SDK Telegram.
-    files: ['src/shared/telegram/telegramBridge.ts'],
-    rules: {
-      'no-restricted-imports': 'off',
     },
   },
 );

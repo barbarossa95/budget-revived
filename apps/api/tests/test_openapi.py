@@ -12,7 +12,7 @@ from fastapi import APIRouter, FastAPI
 from pydantic import BaseModel
 
 from app import __version__, cli
-from app.api.auth import INVALID_INIT_DATA_DETAIL
+from app.api.auth import LOGIN_REQUEST_GONE_DETAIL, LOGIN_UNAVAILABLE_DETAIL
 from app.api.deps import (
     ACCOUNT_NOT_FOUND_DESCRIPTION,
     OWNER_ONLY_DESCRIPTION,
@@ -30,6 +30,7 @@ from app.core.openapi import check_openapi as check_contract
 from app.core.openapi import export_openapi as export_contract
 from app.core.request_limits import REQUEST_TOO_LARGE_DETAIL
 from app.core.security import MAX_TELEGRAM_ID
+from app.core.tokens import TOKEN_PATTERN
 from app.main import APP_TITLE, create_app
 from app.schemas.operations import AMOUNT_PATTERN, BALANCE_PATTERN
 from tests.helpers import child_environment, make_test_settings
@@ -79,6 +80,7 @@ def test_all_operation_ids_are_unique() -> None:
     assert identifiers == [
         "getHealth",
         "postAuthTelegram",
+        "postAuthTelegramPoll",
         "postAuthDev",
         "getMe",
         "getAccounts",
@@ -281,14 +283,27 @@ def test_committed_contract_is_byte_identical_to_the_generated_one() -> None:
 
 # --- Контракт аутентификации: сценарии требования «Контракт содержит операции аутентификации» ---
 
-# Путь → (метод, operationId, схема тела запроса или `None`).
-AUTH_OPERATIONS = {
-    "/api/auth/telegram": ("post", "postAuthTelegram", "TelegramLoginRequest"),
-    "/api/auth/dev": ("post", "postAuthDev", "DevLoginRequest"),
-    "/api/me": ("get", "getMe", None),
+# Путь → (метод, operationId, схема тела запроса или `None`, схема ответа 200).
+AUTH_OPERATIONS: dict[str, tuple[str, str, str | None, str]] = {
+    "/api/auth/telegram": ("post", "postAuthTelegram", None, "LoginRequestResponse"),
+    "/api/auth/telegram/poll": (
+        "post",
+        "postAuthTelegramPoll",
+        "LoginPollRequest",
+        "TokenResponse",
+    ),
+    "/api/auth/dev": ("post", "postAuthDev", "DevLoginRequest", "TokenResponse"),
+    "/api/me": ("get", "getMe", None, "UserResponse"),
 }
 ERROR_SCHEMA = {"$ref": "#/components/schemas/ErrorResponse"}
-LOGIN_PATHS = ["/api/auth/telegram", "/api/auth/dev"]
+STUB_DISABLED_DESCRIPTION = (
+    "Заглушка выключена: включена только при APP_ENV=dev и DEV_AUTH_ENABLED=true"
+)
+# «operationId → точный набор кодов ответов» операций входа через Telegram.
+LOGIN_RESPONSE_CODES = {
+    "postAuthTelegram": {"200", "413", "503"},
+    "postAuthTelegramPoll": {"200", "202", "410", "413", "422"},
+}
 
 # Операция `GET /api/health` в том виде, в каком она вошла в контракт (`bootstrap-be`):
 # новые маршруты её не меняют.
@@ -340,33 +355,58 @@ def schema_of(contract: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def test_contract_contains_authentication_operations() -> None:
-    """Сценарий «Файл контракта актуален»: три новые операции с заданными `operationId`,
-    схемами тела запроса и ответа."""
+    """Сценарий «Файл контракта актуален»: четыре операции аутентификации с заданными
+    `operationId`, телом запроса (обязательное — у получения токена и заглушки) и ответом
+    200 с именованной схемой; создание запроса на вход обходится без тела."""
     contract = committed_contract()
 
-    for path, (method, operation_id, request_schema) in AUTH_OPERATIONS.items():
+    for path, (method, operation_id, request_schema, success_schema) in AUTH_OPERATIONS.items():
         operation = operation_of(contract, path, method)
         assert operation["operationId"] == operation_id, path
         if request_schema is None:
             assert "requestBody" not in operation, path
         else:
+            assert operation["requestBody"]["required"] is True, path
             assert json_schema_of(operation["requestBody"]) == {
                 "$ref": f"#/components/schemas/{request_schema}"
             }, path
         assert operation["responses"]["200"]["description"] == "Successful Response", path
+        assert json_schema_of(operation["responses"]["200"]) == {
+            "$ref": f"#/components/schemas/{success_schema}"
+        }, path
 
 
 def test_contract_contains_authentication_schemas() -> None:
     """Схемы запроса и ответа аутентификации: состав полей, обязательность и пределы."""
     contract = committed_contract()
 
-    assert set(schema_of(contract, "TelegramLoginRequest")["properties"]) == {"init_data"}
-    assert schema_of(contract, "TelegramLoginRequest")["required"] == ["init_data"]
-    assert schema_of(contract, "TelegramLoginRequest")["properties"]["init_data"] == {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 8192,
-        "title": "Init Data",
+    created = schema_of(contract, "LoginRequestResponse")
+    assert set(created["properties"]) == {"login_token", "secret", "deep_link", "expires_in"}
+    assert created["required"] == ["login_token", "secret", "deep_link", "expires_in"]
+    for name in ("login_token", "secret", "deep_link"):
+        assert created["properties"][name]["type"] == "string", name
+    assert created["properties"]["expires_in"]["type"] == "integer"
+
+    # Тело получения токена: токен и секрет — строго 43 символа алфавита base64url.
+    poll = schema_of(contract, "LoginPollRequest")
+    assert set(poll["properties"]) == {"login_token", "secret"}
+    assert poll["required"] == ["login_token", "secret"]
+    for name in ("login_token", "secret"):
+        assert poll["properties"][name]["type"] == "string", name
+        assert poll["properties"][name]["pattern"] == TOKEN_PATTERN, name
+
+    assert schema_of(contract, "LoginPendingResponse") == {
+        "type": "object",
+        "title": "LoginPendingResponse",
+        "description": "Запрос на вход ещё ожидает подтверждения в Telegram.",
+        "properties": {
+            "status": {
+                "const": "pending",
+                "default": "pending",
+                "title": "Status",
+                "type": "string",
+            }
+        },
     }
     assert schema_of(contract, "DevLoginRequest")["required"] == ["telegram_id"]
     # Границы чисел FastAPI записывает в контракт как числа с плавающей точкой: наибольшее
@@ -425,38 +465,59 @@ def test_contract_contains_authentication_schemas() -> None:
 @pytest.mark.parametrize(
     ("path", "code", "description"),
     [
-        ("/api/auth/telegram", "401", INVALID_INIT_DATA_DETAIL),
-        ("/api/me", "401", UNAUTHORIZED_DETAIL),
-        (
-            "/api/auth/dev",
-            "404",
-            "Заглушка выключена: включена только при APP_ENV=dev и DEV_AUTH_ENABLED=true",
-        ),
+        ("/api/auth/telegram", "503", LOGIN_UNAVAILABLE_DETAIL),
         ("/api/auth/telegram", "413", REQUEST_TOO_LARGE_DETAIL),
+        ("/api/auth/telegram/poll", "410", LOGIN_REQUEST_GONE_DETAIL),
+        ("/api/auth/telegram/poll", "413", REQUEST_TOO_LARGE_DETAIL),
+        ("/api/auth/dev", "404", STUB_DISABLED_DESCRIPTION),
         ("/api/auth/dev", "413", REQUEST_TOO_LARGE_DETAIL),
+        ("/api/me", "401", UNAUTHORIZED_DETAIL),
     ],
 )
 def test_error_responses_are_documented_with_project_error_model(
     path: str, code: str, description: str
 ) -> None:
-    """Коды 401 (вход и `/me`), 404 (заглушка) и 413 (оба POST) описаны с моделью ошибки."""
-    method, _, _ = AUTH_OPERATIONS[path]
+    """Коды 503 (создание запроса), 410 (получение токена), 404 (заглушка), 413 (все
+    `POST` входа) и 401 (`/me`) описаны с моделью ошибки."""
+    method, _, _, _ = AUTH_OPERATIONS[path]
     response = operation_of(committed_contract(), path, method)["responses"][code]
 
     assert response["description"] == description
     assert json_schema_of(response) == ERROR_SCHEMA
 
 
+def test_login_operations_document_exactly_the_planned_codes() -> None:
+    """Сценарий «Файл контракта актуален»: набор кодов операций входа через Telegram точен.
+    Создание запроса — 200, 413 и 503, без тела запроса и без 422; получение токена —
+    200 с токеном, 202 с ожиданием (`LoginPendingResponse`), 410, 413 и штатное 422.
+    Незапланированный код в контракте был бы замечен."""
+    contract = committed_contract()
+    operations = {
+        operation_id: operation_of(contract, path, method)
+        for path, (method, operation_id, _, _) in AUTH_OPERATIONS.items()
+        if operation_id in LOGIN_RESPONSE_CODES
+    }
+
+    assert set(operations) == set(LOGIN_RESPONSE_CODES)
+    for operation_id, operation in operations.items():
+        assert set(operation["responses"]) == LOGIN_RESPONSE_CODES[operation_id], operation_id
+    assert "requestBody" not in operations["postAuthTelegram"]
+    waiting = operations["postAuthTelegramPoll"]["responses"]["202"]
+    assert json_schema_of(waiting) == {"$ref": "#/components/schemas/LoginPendingResponse"}
+    assert waiting["description"]
+
+
 def test_security_scheme_is_declared_once_and_only_for_protected_routes() -> None:
     """Сценарий «Схема в контракте»: `GET /api/me` и все операции счетов объявляют схему
-    `HTTPBearer`, операции входа обходятся без авторизации; схема безопасности в контракте
-    ровно одна. Порядок защищённых операций — как в отсортированном файле контракта."""
+    `HTTPBearer`, операции входа (создание запроса, получение токена, заглушка) обходятся
+    без авторизации; схема безопасности в контракте ровно одна. Порядок защищённых
+    операций — как в отсортированном файле контракта."""
     contract = committed_contract()
 
     assert contract["components"]["securitySchemes"] == {
         "HTTPBearer": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}
     }
-    for path, (method, _, _) in AUTH_OPERATIONS.items():
+    for path, (method, *_rest) in AUTH_OPERATIONS.items():
         expected: list[dict[str, list[str]]] | None = (
             [{"HTTPBearer": []}] if path == "/api/me" else None
         )
@@ -830,6 +891,17 @@ def test_contract_contains_sharing_operations() -> None:
 
     assert not [name for name in contract["components"]["schemas"] if name.startswith("Probe")]
     assert '"title": "Response ' not in json.dumps(contract, ensure_ascii=False)
+
+
+def test_invite_creation_description_names_only_the_web_link() -> None:
+    """Ссылку приглашения клиент составляет как `<origin>/join/<token>` (требование
+    «Ссылка приглашения»): описание создания приглашения в контракте называет веб-ссылку
+    и не упоминает прямую ссылку бота с параметром запуска Telegram."""
+    description = operation_of(committed_contract(), INVITES_PATH, "post")["description"]
+
+    assert "`<origin>/join/<token>`" in description
+    assert "startapp" not in description
+    assert "t.me" not in description
 
 
 def test_sharing_error_responses_are_documented_with_project_error_model() -> None:

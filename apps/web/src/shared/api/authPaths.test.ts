@@ -41,10 +41,16 @@ const publicOperations = (): string[] => {
 };
 
 const HEALTH = 'GET /api/health';
+const LOGIN_PATHS = ['/api/auth/dev', '/api/auth/telegram', '/api/auth/telegram/poll'];
 
 describe('эндпоинты входа', () => {
-  it('Операции контракта без схемы безопасности — ровно здоровье и два эндпоинта входа', () => {
-    expect(publicOperations()).toEqual([HEALTH, 'POST /api/auth/dev', 'POST /api/auth/telegram']);
+  it('Операции контракта без схемы безопасности — ровно здоровье и три эндпоинта входа', () => {
+    expect(publicOperations()).toEqual([
+      HEALTH,
+      'POST /api/auth/dev',
+      'POST /api/auth/telegram',
+      'POST /api/auth/telegram/poll',
+    ]);
   });
 
   it('Список совпадает с контрактом: публичные операции, кроме здоровья, — это эндпоинты входа', () => {
@@ -56,18 +62,21 @@ describe('эндпоинты входа', () => {
       .sort();
 
     expect([...AUTH_PATHS].sort()).toEqual(publicPaths);
-    expect(publicPaths).toEqual(['/api/auth/dev', '/api/auth/telegram']);
+    expect(publicPaths).toEqual(LOGIN_PATHS);
   });
 
-  it('Оба эндпоинта входа входят в AUTH_PATHS', () => {
-    expect(AUTH_PATHS.has('/api/auth/telegram')).toBe(true);
-    expect(AUTH_PATHS.has('/api/auth/dev')).toBe(true);
+  it('Все три эндпоинта входа входят в AUTH_PATHS: создание запроса, опрос и заглушка', () => {
+    for (const path of LOGIN_PATHS) expect(AUTH_PATHS.has(path)).toBe(true);
+    expect(AUTH_PATHS.size).toBe(3);
   });
 });
 
 describe('isAuthPath', () => {
   it.each([
     ['/api/auth/telegram', true],
+    ['/api/auth/telegram/poll', true],
+    ['/api/auth/telegram/poll?x=1', true],
+    ['http://budgen.local/api/auth/telegram/poll', true],
     ['/api/auth/dev', true],
     ['/api/auth/dev?x=1', true],
     ['http://budgen.local/api/auth/telegram', true],
@@ -75,6 +84,8 @@ describe('isAuthPath', () => {
     ['/api/health', false],
     ['/api/auth', false],
     ['/api/auth/telegram/', false],
+    ['/api/auth/telegram/poll/', false],
+    ['/api/auth/telegram/polls', false],
     ['/api/auth/devx', false],
   ])('%s → %s', (url, expected) => {
     expect(isAuthPath(url)).toBe(expected);

@@ -2,7 +2,6 @@ import { CopyOutlined } from '@ant-design/icons';
 import { Button } from 'antd';
 import { useState } from 'react';
 
-import { TELEGRAM_BOT_USERNAME } from '../../app/env';
 import { copyText } from '../../shared/clipboard/copyText';
 import type { InviteCreatedResponse } from '../../shared/api/generated/model';
 import { formatInviteMoment } from './inviteDates';
@@ -25,18 +24,15 @@ interface InviteLinkPanelProps {
 }
 
 /**
- * Вид «Ссылка приглашения»: предупреждение об однократном показе, ссылка (одна — Telegram,
- * когда задано имя бота, иначе веб-адрес источника) блоком, выделяемым целиком одним
- * касанием, срок действия из `expires_at` ответа, «Скопировать» и «Готово».
+ * Вид «Ссылка приглашения»: предупреждение об однократном показе, ссылка (одна — веб-адрес
+ * источника) блоком, выделяемым целиком одним касанием, срок действия из `expires_at`
+ * ответа, «Скопировать» и «Готово».
  *
  * Копирование — Clipboard API с запасным способом; подтверждение — текст в живой области
  * (видит и скринридер), при неудаче — подсказка скопировать вручную, ссылка остаётся.
  */
 export function InviteLinkPanel({ invite, onDone }: InviteLinkPanelProps) {
-  const link = inviteLinkFor(invite.token, {
-    botUsername: TELEGRAM_BOT_USERNAME,
-    origin: window.location.origin,
-  });
+  const link = inviteLinkFor(invite.token, { origin: window.location.origin });
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
 
   const copy = async (): Promise<void> => {

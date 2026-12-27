@@ -29,8 +29,8 @@ export const isServerFailure = (error: unknown): boolean =>
  * за прокси не запущен) — «нет связи с сервером» (`isServerFailure`); прочее (4xx, неизвестное
  * исключение) — запасное сообщение. Сырые `message`, `detail` и стек наружу не передаются:
  * технические строки пользователю не показываются. Конкретные тексты для отдельных кодов
- * (404, 422 формы входа для разработки, 401 и 422 входа по данным Telegram) выбирают экраны
- * через `isApiError`.
+ * (404 и 422 формы входа для разработки, 503 запроса на вход, 410 истёкшего запроса)
+ * выбирают экраны через `isApiError`.
  */
 export const getErrorMessage = (error: unknown): string =>
   isServerFailure(error) ? SERVER_UNREACHABLE_MESSAGE : REQUEST_FAILED_MESSAGE;

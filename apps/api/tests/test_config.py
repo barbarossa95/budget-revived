@@ -16,7 +16,7 @@ from app.core.config import (
     DEFAULT_CORS_ORIGINS,
     DEFAULT_INVITE_EXPIRES_SECONDS,
     DEFAULT_JWT_EXPIRES_SECONDS,
-    DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS,
+    DEFAULT_TELEGRAM_LOGIN_REQUEST_TTL_SECONDS,
     DEV_JWT_SECRET,
     MIN_JWT_SECRET_LENGTH,
     Settings,
@@ -40,7 +40,8 @@ ENV_VARS = (
     "CORS_ORIGINS",
     "LOG_LEVEL",
     "TELEGRAM_BOT_TOKEN",
-    "TELEGRAM_INIT_DATA_MAX_AGE_SECONDS",
+    "TELEGRAM_BOT_UPDATES",
+    "TELEGRAM_LOGIN_REQUEST_TTL_SECONDS",
     "JWT_SECRET",
     "JWT_EXPIRES_SECONDS",
     "INVITE_EXPIRES_SECONDS",
@@ -114,10 +115,11 @@ def test_defaults() -> None:
     assert settings.cors_origins is None
     assert settings.effective_cors_origins == [DEFAULT_CORS_ORIGINS]
     assert settings.log_level == "INFO"
-    # Секреты не заданы, сроки — по умолчанию, заглушка входа выключена.
+    # Секреты не заданы, опрос выключен, сроки — по умолчанию, заглушка входа выключена.
     assert settings.telegram_bot_token is None
-    assert settings.telegram_init_data_max_age_seconds == DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS
-    assert settings.telegram_init_data_max_age_seconds == 86400
+    assert settings.telegram_bot_updates == "off"
+    assert settings.telegram_login_request_ttl_seconds == DEFAULT_TELEGRAM_LOGIN_REQUEST_TTL_SECONDS
+    assert settings.telegram_login_request_ttl_seconds == 300
     assert settings.jwt_secret is None
     assert settings.jwt_expires_seconds == DEFAULT_JWT_EXPIRES_SECONDS
     assert settings.jwt_expires_seconds == 604800
@@ -306,7 +308,8 @@ def test_cors_origins_accepts_json_array(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_auth_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TEST_BOT_TOKEN)
-    monkeypatch.setenv("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "300")
+    monkeypatch.setenv("TELEGRAM_BOT_UPDATES", "polling")
+    monkeypatch.setenv("TELEGRAM_LOGIN_REQUEST_TTL_SECONDS", "60")
     monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
     monkeypatch.setenv("JWT_EXPIRES_SECONDS", "3600")
     monkeypatch.setenv("INVITE_EXPIRES_SECONDS", "3600")
@@ -316,7 +319,8 @@ def test_auth_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> No
 
     assert settings.telegram_bot_token is not None
     assert settings.telegram_bot_token.get_secret_value() == TEST_BOT_TOKEN
-    assert settings.telegram_init_data_max_age_seconds == 300
+    assert settings.telegram_bot_updates == "polling"
+    assert settings.telegram_login_request_ttl_seconds == 60
     assert settings.jwt_secret is not None
     assert settings.jwt_secret.get_secret_value() == TEST_JWT_SECRET
     assert settings.jwt_expires_seconds == 3600
@@ -331,8 +335,9 @@ def test_auth_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> No
         ("JWT_EXPIRES_SECONDS", "-1"),
         ("JWT_EXPIRES_SECONDS", "soon"),
         ("INVITE_EXPIRES_SECONDS", "0"),
-        ("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "-1"),
-        ("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "1.5"),
+        ("TELEGRAM_LOGIN_REQUEST_TTL_SECONDS", "0"),
+        ("TELEGRAM_LOGIN_REQUEST_TTL_SECONDS", "-1"),
+        ("TELEGRAM_LOGIN_REQUEST_TTL_SECONDS", "1.5"),
     ],
 )
 def test_out_of_range_duration_is_rejected_when_settings_are_created(
@@ -347,19 +352,33 @@ def test_out_of_range_duration_is_rejected_when_settings_are_created(
     assert name.lower() in str(error.value)
 
 
+@pytest.mark.parametrize("value", ["webhook", "on", "POLLING", ""])
+def test_unsuitable_updates_mode_is_rejected_when_settings_are_created(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Способ получения сообщений бота — ровно `off` или `polling`: иное значение (в том
+    числе пустое и в другом регистре) не загружается, и ошибка называет поле
+    `telegram_bot_updates` — так же, как ошибки сроков называют свои переменные."""
+    monkeypatch.setenv("TELEGRAM_BOT_UPDATES", value)
+
+    with pytest.raises(ValidationError) as error:
+        make_settings()
+
+    assert "telegram_bot_updates" in str(error.value)
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [
         ("JWT_EXPIRES_SECONDS", "1"),
         ("INVITE_EXPIRES_SECONDS", "1"),
-        ("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "0"),
+        ("TELEGRAM_LOGIN_REQUEST_TTL_SECONDS", "1"),
     ],
 )
 def test_boundary_durations_are_accepted(
     name: str, value: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Границы диапазонов приняты: предел свежести `0` — «только что подписанные»,
-    а срок токена в 1 секунду — положительный."""
+    """Границы диапазонов приняты: срок в 1 секунду — положительный."""
     monkeypatch.setenv(name, value)
 
     assert getattr(make_settings(), name.lower()) == int(value)
@@ -426,14 +445,18 @@ def settings_fit_for_prod(**overrides: Any) -> Settings:
         "cors_origins": "https://app.example",
         "jwt_secret": secrets.token_hex(32),
         "telegram_bot_token": TEST_BOT_TOKEN,
+        "telegram_bot_updates": "polling",
     }
     values.update(overrides)
     return make_settings(**values)
 
 
 async def test_prod_starts_with_required_secrets() -> None:
-    """С `CORS_ORIGINS`, `JWT_SECRET` и `TELEGRAM_BOT_TOKEN` сервис в `prod` запускается —
-    отказы в тестах ниже вызваны именно отсутствием или непригодностью переменной."""
+    """С `CORS_ORIGINS`, `JWT_SECRET`, `TELEGRAM_BOT_TOKEN` и `TELEGRAM_BOT_UPDATES=polling`
+    сервис в `prod` запускается — отказы в тестах ниже вызваны именно отсутствием или
+    непригодностью переменной. Lifespan не ждёт Bot API: сессия бота подменена сценарной
+    (автоматическая фикстура `offline_bot_api` в conftest.py), к настоящему Bot API тест
+    не обращается."""
     app = create_app(settings_fit_for_prod())
 
     async with running(app), app_session(app) as session:
@@ -533,13 +556,47 @@ async def test_blank_or_untrimmed_jwt_secret_fails_startup_in_any_environment(
 
 async def test_prod_without_bot_token_fails_startup() -> None:
     """Сценарий «prod без токена бота»: запуск прерывается, причина называет переменную."""
-    app = create_app(settings_fit_for_prod(telegram_bot_token=None))
+    app = create_app(settings_fit_for_prod(telegram_bot_updates="off", telegram_bot_token=None))
 
     with pytest.raises(ValueError) as error:
         async with running(app):
             pass
 
     assert "TELEGRAM_BOT_TOKEN не задан" in str(error.value)
+    assert "TELEGRAM_BOT_UPDATES" not in str(error.value)
+    assert not hasattr(app.state, "database")
+
+
+async def test_prod_with_bot_token_without_polling_fails_startup() -> None:
+    """Сценарий «prod без опроса»: с токеном бота и без `TELEGRAM_BOT_UPDATES=polling`
+    сервис в `prod` не запускается — ссылки входа вели бы к боту, который не отвечает;
+    причина называет переменную."""
+    app = create_app(settings_fit_for_prod(telegram_bot_updates="off"))
+
+    with pytest.raises(ValueError) as error:
+        async with running(app):
+            pass
+
+    message = str(error.value)
+    assert "TELEGRAM_BOT_UPDATES" in message
+    assert "TELEGRAM_BOT_UPDATES=polling" in message
+    assert not hasattr(app.state, "database")
+
+
+@pytest.mark.parametrize("app_env", ["dev", "test", "prod"])
+async def test_polling_without_bot_token_fails_startup_in_any_environment(app_env: str) -> None:
+    """Сценарий «Опрос без токена бота»: с `TELEGRAM_BOT_UPDATES=polling` и без
+    `TELEGRAM_BOT_TOKEN` сервис не запускается ни в каком окружении, и причина называет
+    обе переменные — в `prod` раньше общей обязанности токена бота."""
+    app = create_app(settings_fit_for_prod(app_env=app_env, telegram_bot_token=None))
+
+    with pytest.raises(ValueError) as error:
+        async with running(app):
+            pass
+
+    message = str(error.value)
+    assert "TELEGRAM_BOT_UPDATES" in message
+    assert "TELEGRAM_BOT_TOKEN не задан" in message
     assert not hasattr(app.state, "database")
 
 
@@ -634,7 +691,9 @@ async def test_startup_without_jwt_secret_warns_once(
     старте пишется ровно одна строка WARNING с именем переменной. В `prod` без секрета
     сервис не запускается вовсе (см. `test_prod_without_jwt_secret_fails_startup`)."""
     app = create_app(
-        settings_fit_for_prod(app_env=app_env, jwt_secret=None, telegram_bot_token=None)
+        settings_fit_for_prod(
+            app_env=app_env, jwt_secret=None, telegram_bot_token=None, telegram_bot_updates="off"
+        )
     )
 
     with caplog.at_level(logging.WARNING, logger="app.main"):
@@ -683,6 +742,8 @@ def test_env_example_is_a_working_development_configuration() -> None:
     assert settings.app_env == "dev"
     assert settings.jwt_secret is None
     assert settings.telegram_bot_token is None
+    assert settings.telegram_bot_updates == "off"
+    assert settings.telegram_login_request_ttl_seconds == 300
     assert settings.dev_auth_enabled is False
 
 
@@ -697,7 +758,8 @@ def test_tooling_settings_are_the_settings_of_an_empty_environment(
         "APP_ENV=prod\nDATABASE_URL=sqlite+aiosqlite:///:memory:\n"
         "CORS_ORIGINS=https://app.example\nLOG_LEVEL=DEBUG\n"
         "TELEGRAM_BOT_TOKEN=1234567890:from-env-file\n"
-        "TELEGRAM_INIT_DATA_MAX_AGE_SECONDS=1\nJWT_SECRET=from-env-file\n"
+        "TELEGRAM_BOT_UPDATES=polling\n"
+        "TELEGRAM_LOGIN_REQUEST_TTL_SECONDS=1\nJWT_SECRET=from-env-file\n"
         "JWT_EXPIRES_SECONDS=1\nINVITE_EXPIRES_SECONDS=1\nDEV_AUTH_ENABLED=true\n",
         encoding="utf-8",
     )
@@ -706,7 +768,8 @@ def test_tooling_settings_are_the_settings_of_an_empty_environment(
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "1234567890:from-environment")
-    monkeypatch.setenv("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "2")
+    monkeypatch.setenv("TELEGRAM_BOT_UPDATES", "polling")
+    monkeypatch.setenv("TELEGRAM_LOGIN_REQUEST_TTL_SECONDS", "2")
     monkeypatch.setenv("JWT_SECRET", "from-environment")
     monkeypatch.setenv("JWT_EXPIRES_SECONDS", "2")
     monkeypatch.setenv("INVITE_EXPIRES_SECONDS", "2")
@@ -721,7 +784,8 @@ def test_tooling_settings_are_the_settings_of_an_empty_environment(
     assert settings.telegram_bot_token is None
     assert settings.jwt_secret is None
     assert settings.dev_auth_enabled is False
-    assert settings.telegram_init_data_max_age_seconds == DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS
+    assert settings.telegram_bot_updates == "off"
+    assert settings.telegram_login_request_ttl_seconds == DEFAULT_TELEGRAM_LOGIN_REQUEST_TTL_SECONDS
     assert settings.jwt_expires_seconds == DEFAULT_JWT_EXPIRES_SECONDS
     assert settings.invite_expires_seconds == DEFAULT_INVITE_EXPIRES_SECONDS
     # Каждое поле задано явно: у переменных окружения нет шанса на него повлиять.

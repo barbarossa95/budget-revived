@@ -229,22 +229,24 @@ describe('заголовок авторизации', () => {
     }
   });
 
-  it('Эндпоинты входа — без Authorization даже при сохранённом токене', async () => {
+  it('Эндпоинты входа — без Authorization даже при сохранённом токене: создание запроса, опрос и заглушка', async () => {
     tokenStorage.set('t1');
     const fetchMock = okFetch();
 
-    await customInstance('/api/auth/telegram', {
+    await customInstance('/api/auth/telegram', { method: 'POST' });
+    await customInstance('/api/auth/telegram/poll', {
       method: 'POST',
-      body: JSON.stringify({ init_data: 'a=b' }),
+      body: JSON.stringify({ login_token: 't', secret: 's' }),
     });
     await customInstance('/api/auth/dev', {
       method: 'POST',
       body: JSON.stringify({ telegram_id: 1 }),
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       '/api/auth/telegram',
+      '/api/auth/telegram/poll',
       '/api/auth/dev',
     ]);
     for (const [, init] of fetchMock.mock.calls) {
@@ -259,9 +261,10 @@ describe('заголовок авторизации', () => {
     await customInstance('/api/me');
     await customInstance('/api/health');
     await customInstance('/api/auth/telegram', { method: 'POST' });
+    await customInstance('/api/auth/telegram/poll', { method: 'POST' });
     await customInstance('/api/auth/dev', { method: 'POST' });
 
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
     for (const [, init] of fetchMock.mock.calls) {
       expect(hasAuthorization(init)).toBe(false);
     }
@@ -384,7 +387,7 @@ describe('отзыв токена при 401', () => {
     expect(listener).not.toHaveBeenCalled();
   });
 
-  it.each(['/api/auth/telegram', '/api/auth/dev'])(
+  it.each(['/api/auth/telegram', '/api/auth/telegram/poll', '/api/auth/dev'])(
     '401 на %s сохранённый токен не удаляет',
     async (url) => {
       tokenStorage.set('t1');
@@ -395,6 +398,23 @@ describe('отзыв токена при 401', () => {
       expect(error).toMatchObject({ kind: 'http', status: 401 });
       expect(hasAuthorization(fetchMock.mock.calls[0]?.[1])).toBe(false);
       expect(tokenStorage.get()).toBe('t1');
+    },
+  );
+
+  it.each(['/api/auth/telegram/poll', '/api/me'])(
+    '410 на %s сохранённый токен не удаляет: отзыв сессии — только ответ 401',
+    async (url) => {
+      tokenStorage.set('t1');
+      const listener = watch();
+      stubFetch().mockImplementation(() =>
+        Promise.resolve(jsonResponse({ detail: 'Запрос на вход истёк или неизвестен' }, 410)),
+      );
+
+      const error = await rejection(customInstance(url, { method: 'POST' }));
+
+      expect(error).toMatchObject({ kind: 'http', status: 410 });
+      expect(tokenStorage.get()).toBe('t1');
+      expect(listener).not.toHaveBeenCalled();
     },
   );
 

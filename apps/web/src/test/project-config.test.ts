@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +17,17 @@ const readScripts = (file: string): Scripts => {
     throw new Error(`В ${file} нет секции scripts`);
   }
   return pkg.scripts as Scripts;
+};
+
+/** Текст в одну строку: формулировки README переносятся по строкам произвольно. */
+const singleLine = (text: string): string => text.replace(/\s+/g, ' ');
+
+/** Блок структуры репозитория для `root` — строки между открывающим ``` перед `root` и закрывающим ```. */
+const treeBlock = (readme: string, root: string): string => {
+  const fence = '```';
+  const start = readme.indexOf(`${fence}\n${root}\n`);
+  expect(start, `в README нет блока структуры ${root}`).toBeGreaterThanOrEqual(0);
+  return readme.slice(start + fence.length, readme.indexOf(fence, start + fence.length));
 };
 
 /** Правила .gitignore говорят, игнорируется ли путь; сам файл создавать не нужно (как в apps/api/tests/test_repo_hygiene.py). */
@@ -94,14 +105,20 @@ describe('Настройки веб-клиента', () => {
     expect(isIgnored('apps/web/.env.local')).toBe(true);
   });
 
-  it('Шаблон содержит флаг формы входа для разработки и предупреждение не включать её вне локальной разработки', () => {
+  it('Шаблон содержит единственный флаг — формы входа для разработки — и предупреждение не включать её вне локальной разработки', () => {
     const example = readFileSync(path.join(webRoot, '.env.example'), 'utf8');
 
     expect(example).toContain('VITE_DEV_AUTH_ENABLED=false');
-    expect(example).toContain('VITE_');
-    // Формулировка предупреждения переносится по строкам файла с комментарием в каждой.
+    // Формулировки переносятся по строкам файла с комментарием в каждой.
     const text = example.replace(/^# ?/gm, '').replace(/\s+/g, ' ');
+    // Настройка имени бота удалена вместе со ссылками-приглашениями через бота.
+    expect([...example.matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map((match) => match[1!])).toEqual([
+      'VITE_DEV_AUTH_ENABLED',
+    ]);
     expect(text).toMatch(/не включайте форму вне локальной разработки/);
+    // Форма работает в любом браузере, а не только «вне Telegram».
+    expect(text).toMatch(/работает в любом браузере/i);
+    expect(text).not.toMatch(/вне Telegram/);
   });
 });
 
@@ -118,9 +135,32 @@ describe('README описывает вход в веб-клиент', () => {
     return next === -1 ? rest : rest.slice(0, next);
   };
 
-  it('Есть подраздел о входе в веб-клиенте с обоими флагами и запуском веб-клиента с флагом разработки', () => {
+  it('Продукт — веб-приложение, а Telegram используется только для входа', () => {
+    expect(singleLine(readme)).toMatch(/веб-приложение[^.]*Telegram используется только для входа/);
+  });
+
+  // Тот же перечень, что и grep задачи 7.1 изменения telegram-login.
+  it.each([
+    ['Mini App', /Mini App/],
+    ['initData', /initData/],
+    ['startapp', /startapp/],
+    ['budgen.handled_start_param', /budgen\.handled_start_param/],
+    ['tapps/launchParams', /tapps\/launchParams/],
+    ['VITE_TELEGRAM_BOT_USERNAME', /VITE_TELEGRAM_BOT_USERNAME/],
+    ['TELEGRAM_INIT_DATA_MAX_AGE_SECONDS', /TELEGRAM_INIT_DATA_MAX_AGE/],
+  ])('README и оба шаблона настроек не упоминают %s', (_name, pattern) => {
+    for (const file of ['README.md', 'apps/api/.env.example', 'apps/web/.env.example']) {
+      expect(readFileSync(path.join(repoRoot, file), 'utf8'), file).not.toMatch(pattern);
+    }
+  });
+
+  it('Есть подраздел о входе в веб-клиенте с настройками бота, обоими флагами и запуском веб-клиента с флагом разработки', () => {
     const section = webLoginSection();
 
+    // Настройки API, без которых кнопка «Войти через Telegram» не работает, названы рядом с флагами.
+    expect(section).toContain('TELEGRAM_BOT_TOKEN');
+    expect(section).toContain('TELEGRAM_BOT_UPDATES');
+    expect(section).toContain('TELEGRAM_LOGIN_REQUEST_TTL_SECONDS');
     expect(section).toContain('VITE_DEV_AUTH_ENABLED');
     expect(section).toContain('DEV_AUTH_ENABLED');
     expect(section).toMatch(/VITE_DEV_AUTH_ENABLED=true pnpm dev:web/);
@@ -128,24 +168,32 @@ describe('README описывает вход в веб-клиент', () => {
     expect(section).toMatch(/APP_ENV=dev/);
   });
 
-  it('Экран без Telegram, выход, хранилище токена и предельное время ожидания описаны', () => {
+  it('Вход по кнопке, ожидание, форма для разработки, выход, хранилище токена и предельное время ожидания описаны', () => {
     const section = webLoginSection();
+    const text = singleLine(section);
 
-    expect(section).toContain('Откройте приложение в Telegram');
+    expect(text).toMatch(/экран «Вход» с кнопкой «Войти через Telegram»/);
+    expect(text).toContain('Нажмите «Начать» в Telegram. Вход завершится автоматически.');
+    expect(text).toMatch(/каждые 2 секунды отправляется `POST \/api\/auth\/telegram\/poll`/);
+    expect(section).toContain('Отмена');
+    expect(section).toContain('Время ожидания истекло');
+    expect(section).toContain('Начать заново');
+    // Срок ожидания — срок запроса на вход.
+    expect(section).toContain('5 минут');
+    // Форма для разработки стоит под кнопкой и работает в любом браузере.
+    expect(text).toContain('Форма стоит под кнопкой «Войти через Telegram»');
+    expect(text).toContain('работает в любом браузере');
     expect(section).toContain('Выйти');
     expect(section).toContain('budgen.access_token');
     expect(section).toContain('JWT_EXPIRES_SECONDS');
     expect(section).toContain('localStorage');
     expect(section).toMatch(/25 секунд/);
-    expect(section).toContain('/api/auth/telegram');
-    expect(section).toContain('/api/auth/dev');
-    // Повторное открытие Mini App входит заново (правило «один раз за запуск» сбрасывается
-    // перезагрузкой), а SDK кэширует параметры запуска с initData в sessionStorage.
-    expect(section).toMatch(/повторного открытия или перезагрузки/);
-    expect(section).toContain('tapps/launchParams');
-    expect(section).toContain('sessionStorage');
-    // Запуск в обычном браузере: тот же экран описан и в разделе «Запуск».
-    expect(readme).toMatch(/Откройте приложение в Telegram/);
+    // Создание запроса на вход, его опрос и заглушка для разработки — три эндпоинта входа.
+    expect(section).toContain('POST /api/auth/telegram`');
+    expect(section).toContain('POST /api/auth/telegram/poll');
+    expect(section).toContain('POST /api/auth/dev');
+    // Экрана без Telegram, отправляющего в Telegram, больше нет: вход — по кнопке в любом браузере.
+    expect(section).not.toContain('Откройте приложение в Telegram');
   });
 
   it.each([
@@ -154,6 +202,23 @@ describe('README описывает вход в веб-клиент', () => {
     ['токен не записывается в журнал', 'не записывается в журнал'],
   ])('Ограничение безопасности токена: %s', (_name, phrase) => {
     expect(webLoginSection()).toContain(phrase);
+  });
+
+  it('Принятый риск немедленного подтверждения и однопроцессное ограничение описаны', () => {
+    const text = singleLine(webLoginSection());
+
+    // Ссылка входа подтверждается одним нажатием — без второго шага.
+    expect(text).toMatch(
+      /Ссылка входа подтверждается нажатием «Начать» без дополнительного подтверждения/,
+    );
+    // Чем это рискованно: нажав чужую ссылку, пользователь входит в чужой браузер.
+    expect(text).toMatch(/в чужой браузер — в браузер злоумышленника/);
+    // Срок запроса ограничивает только годность ссылки, а не срок выданного токена.
+    expect(text).toMatch(/Срок запроса[^;]*ограничивает только время, пока такая ссылка годна/);
+    expect(text).toMatch(/отозвать его нельзя/);
+    expect(text).toMatch(/единственный сигнал жертве — ответ бота в чате/);
+    // Опрос сообщений бота — ровно один процесс на токен бота.
+    expect(text).toMatch(/сервис запускается одним процессом/);
   });
 
   it('Каждая команда `pnpm <скрипт>`, названная в подразделе, объявлена в корневом package.json', () => {
@@ -172,23 +237,117 @@ describe('README описывает вход в веб-клиент', () => {
     const example = readFileSync(path.join(webRoot, '.env.example'), 'utf8');
     const variables = [...example.matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map((match) => match[1]!);
 
-    expect(variables.length).toBeGreaterThan(0);
+    expect(variables).toEqual(['VITE_DEV_AUTH_ENABLED']);
+    expect(readme).toContain('apps/web/.env.example');
     for (const variable of variables) {
       expect(readme).toContain(variable);
-      expect(readme).toContain('apps/web/.env.example');
     }
   });
 
-  it('В структуре apps/web названы хранилище токена, мост Telegram и вход', () => {
-    // Блок структуры — от открывающего ``` перед «apps/web» до закрывающего ```.
-    const fence = '```';
-    const start = readme.indexOf(`${fence}\napps/web\n`);
-    expect(start, 'в README нет блока структуры apps/web').toBeGreaterThanOrEqual(0);
-    const webTree = readme.slice(start + fence.length, readme.indexOf(fence, start + fence.length));
+  it('В структуре репозитория названы бот входа, хранилище токена и вход', () => {
+    const apiTree = treeBlock(readme, 'apps/api');
+    // Бот получает `/start` и опрашивает сообщения Bot API внутри процесса API.
+    expect(apiTree).toMatch(/bot\/\s+# .*\/start/);
+    expect(apiTree).toMatch(/bot\/\s+# .*опрос/);
+    // В core/ остались токены доступа и общие помощники токенов — без проверки подписи.
+    expect(apiTree).toMatch(/core\/\s+# .*токен/);
 
+    const webTree = treeBlock(readme, 'apps/web');
     expect(webTree).toMatch(/auth\/\s+# хранилище токена/);
-    expect(webTree).toMatch(/telegram\/\s+# мост Telegram/);
     expect(webTree).toMatch(/auth\/\s+# вход/);
+    expect(webTree).toMatch(/join\/\s+# присоединение по ссылке/);
+    // Моста Telegram и параметра запуска в структуре нет.
+    expect(webTree).not.toMatch(/\btelegram\//);
+    expect(webTree).not.toContain('мост');
+  });
+});
+
+describe('Структура репозитория в README совпадает с диском', () => {
+  const readme = readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+
+  /**
+   * Блок структуры для `root`: все названные пути и подкаталоги развёрнутых каталогов
+   * (ключ — путь каталога от корня репозитория). Глубина записи — число звеньев псевдографики
+   * перед именем, комментарии после `#` отбрасываются.
+   */
+  const parseTree = (root: string): { paths: string[]; subdirectories: Map<string, string[]> } => {
+    const paths: string[] = [];
+    const subdirectories = new Map<string, string[]>();
+    const parents = [root];
+    for (const line of treeBlock(readme, root).trim().split('\n').slice(1)) {
+      const match = /^((?:│ {3}| {4})*)(?:├── |└── )(\S.*?)(?:\s+#.*)?$/.exec(line);
+      if (match === null) throw new Error(`Строка структуры не разобрана: ${line}`);
+      const depth = match[1]!.length / 4;
+      parents.length = depth + 1;
+      for (const entry of match[2]!.split(', ')) {
+        const name = entry.replace(/\/$/, '');
+        paths.push([...parents, name].join('/'));
+        if (!entry.endsWith('/')) continue;
+        if (depth > 0) {
+          const parent = parents.join('/');
+          subdirectories.set(parent, [...(subdirectories.get(parent) ?? []), name]);
+        }
+        parents[depth + 1] = name;
+      }
+    }
+    return { paths, subdirectories };
+  };
+
+  /** Подкаталоги каталога на диске — без кэшей инструментария, которые git игнорирует. */
+  const subdirectoriesOnDisk = (directory: string): string[] =>
+    readdirSync(path.join(repoRoot, directory), { withFileTypes: true })
+      .filter(
+        (entry) =>
+          entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== '__pycache__',
+      )
+      .map((entry) => entry.name)
+      .sort();
+
+  it.each(['apps/api', 'apps/web'])('Каждый путь, названный в структуре %s, существует', (root) => {
+    const { paths } = parseTree(root);
+
+    expect(paths.length).toBeGreaterThan(5);
+    for (const relativePath of paths) {
+      expect(existsSync(path.join(repoRoot, relativePath)), relativePath).toBe(true);
+    }
+  });
+
+  it('В развёрнутых каталогах исходников названы все подкаталоги — и только существующие', () => {
+    const sourceRoots = ['apps/api/app', 'apps/web/src'];
+    const checked: string[] = [];
+
+    for (const root of ['apps/api', 'apps/web']) {
+      for (const [directory, listed] of parseTree(root).subdirectories) {
+        const insideSource = sourceRoots.some(
+          (source) => directory === source || directory.startsWith(`${source}/`),
+        );
+        if (!insideSource) continue;
+        checked.push(directory);
+        expect([...listed].sort(), directory).toEqual(subdirectoriesOnDisk(directory));
+      }
+    }
+
+    // Проверка не пустая: названы каталоги приложения API и исходников веб-клиента.
+    expect(checked).toEqual(
+      expect.arrayContaining(['apps/api/app', 'apps/web/src', 'apps/web/src/shared']),
+    );
+  });
+
+  it('Мост Telegram и параметр запуска удалены из веб-клиента', () => {
+    expect(existsSync(path.join(repoRoot, 'apps/web/src/shared/telegram'))).toBe(false);
+
+    const join = readdirSync(path.join(repoRoot, 'apps/web/src/pages/join'));
+    expect(join.filter((name) => /^(StartParamGate|startParamMemory)/.test(name))).toEqual([]);
+  });
+
+  it('Бот входа и экран входа — модули репозитория, а не только строки README', () => {
+    for (const file of [
+      'apps/api/app/bot/handlers.py',
+      'apps/api/app/bot/runtime.py',
+      'apps/web/src/app/auth/LoginScreen.tsx',
+    ]) {
+      expect(existsSync(path.join(repoRoot, file)), file).toBe(true);
+    }
   });
 });
 
@@ -259,26 +418,27 @@ describe('README описывает совместный доступ в веб-
   it('Раздел о совместном доступе в веб-клиенте', () => {
     expect(readme.match(/^### Совместный доступ в веб-клиенте\s*$/gm)).toHaveLength(1);
     const section = sharingSection();
-    // Окно, приглашение по ссылке, присоединение по веб-ссылке и по параметру запуска, настройка и ключ памяти.
+    // Окно, приглашение по ссылке и присоединение по веб-ссылке.
     expect(section).toContain('Участники счёта');
     expect(section).toContain('Пригласить по ссылке');
     expect(section).toContain('/join/');
-    expect(section).toContain('startapp=');
-    expect(section).toContain('VITE_TELEGRAM_BOT_USERNAME');
-    expect(section).toContain('budgen.handled_start_param');
-    // Способ проверить в разработке двумя пользователями.
+    // Ссылка приглашения — всегда веб-адрес: прямой ссылки бота и памяти параметра запуска нет.
+    for (const removed of [
+      'startapp=',
+      'VITE_TELEGRAM_BOT_USERNAME',
+      'budgen.handled_start_param',
+    ]) {
+      expect(section).not.toContain(removed);
+    }
+    // Способ проверить в разработке двумя пользователями — через форму входа для разработки.
     expect(section).toMatch(/VITE_DEV_AUTH_ENABLED=true pnpm dev:web/);
+    expect(section).toContain('формой для разработки');
 
     // Подраздел о счетах больше не называет совместный доступ отсутствующим.
     const accountsStart = readme.search(/^### Счета в веб-клиенте\s*$/m);
     const accountsSection = readme.slice(accountsStart, readme.indexOf('\n## ', accountsStart));
     expect(accountsSection).not.toContain('совместный доступ (приглашения и участники)');
     expect(accountsSection).not.toContain('появятся вместе с совместным доступом');
-
-    // Шаблон настроек содержит переменную с русским пояснением.
-    const example = readFileSync(path.join(webRoot, '.env.example'), 'utf8');
-    expect(example).toContain('VITE_TELEGRAM_BOT_USERNAME=');
-    expect(example).toMatch(/Имя бота Telegram/);
   });
 });
 

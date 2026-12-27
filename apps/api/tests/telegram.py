@@ -1,163 +1,105 @@
-"""Помощники тестов аутентификации: подписанные данные Telegram и токены доступа.
+"""Помощники тестов аутентификации: вход через Telegram (запрос, подтверждение, получение
+токена), токены доступа и пользователи.
 
-Подпись и кодирование `initData` выполняются здесь независимо от `app/core/security.py` — по
-алгоритму из документации Telegram (core.telegram.org/bots/webapps, «Validating data received
-via the Mini App»): тесты сверяют производственный код с независимой реализацией. Токены
-для этого выпускает (`make_token`) и разбирает (`claims_of`) сам модуль — напрямую через
-PyJWT, тоже без кода приложения.
+Токены для проверок защищённых маршрутов выпускает (`make_token`) и разбирает (`claims_of`)
+сам модуль — напрямую через PyJWT, тоже без кода приложения.
 
 Исключение — `token_for`: он намеренно выпускает токен производственной функцией
 (`create_access_token` из `app/core/security.py`), потому что тесты защищённых маршрутов
 проверяют не выпуск токена (его проверяет `test_security.py` — независимыми `claims_of` и
 `make_token`), а приём токена маршрутом.
 
+Вход через Telegram (`log_in`) повторяет цепочку настоящего входа: браузер создаёт запрос
+(`POST /api/auth/telegram`), бот подтверждает его сообщением `/start` — здесь напрямую
+функцией модели, той же, что вызывает обработчик, — и браузер получает токен
+(`POST /api/auth/telegram/poll`). Приложение при этом должно быть запущено с опросом
+сообщений и подменённой сессией Bot API (фикстура `bot_api` и `telegram_bot_updates="polling"`).
+
 Здесь же — то, что нужно каждому защищённому маршруту: пользователь, созданный прямо в базе
 (`make_user`), действительный токен для него (`token_for`) и набор запросов, которые обязаны
 быть отклонены с 401 (`rejected_requests`, `REJECTED_REQUESTS`).
 """
 
-import hashlib
-import hmac
-import json
 import secrets
 import time
 import uuid
-from collections.abc import Mapping, Sequence
-from random import SystemRandom
 from typing import Any
-from urllib.parse import parse_qsl, urlencode
 
+import httpx
 import jwt
 from fastapi import FastAPI
 
 from app.core.config import DEV_JWT_SECRET
 from app.core.security import create_access_token
+from app.models.base import utc_now
+from app.models.telegram_login_request import ApproveOutcome, approve_login_request
 from app.models.user import upsert_user
-from tests.helpers import TEST_BOT_TOKEN, TEST_JWT_SECRET, app_session
+from tests.bot import wait_bot_ready
+from tests.helpers import TEST_JWT_SECRET, app_session
 
-RANDOM = SystemRandom()
+TELEGRAM_PATH = "/api/auth/telegram"
+POLL_PATH = "/api/auth/telegram/poll"
 
-# Фиксированный вектор из design.md (решение 3), подписан токеном `TEST_BOT_TOKEN`.
-FIXED_VECTOR_BOT_TOKEN = TEST_BOT_TOKEN
-FIXED_VECTOR_FIELDS = {
-    "auth_date": "1700000000",
-    "query_id": "AAHdHcLAAAAADcjGZgWW9xT8",
-    "user": '{"id":279058397,"first_name":"Vladislav"}',
-}
-FIXED_VECTOR_AUTH_DATE = 1_700_000_000
-FIXED_VECTOR_TELEGRAM_ID = 279_058_397
-FIXED_VECTOR_HASH = "397b16411b735f4d4952c8378b38582983b76c5691e8e9c339bb9c6a89627f48"
+# Пользователь из сценариев спецификации.
+IVAN_ID = 279_058_397
+IVAN_FIRST_NAME = "Иван"
+IVAN_LAST_NAME = "Петров"
 
-# Токен «другого бота»: данными, подписанными им, сервис не должен доверять. Не секрет.
-OTHER_BOT_TOKEN = "9876543210:AAEx1234567890abcdefghijklmnopqrstuvwxyz123"  # noqa: S105 — фиктивный токен
 # Ключ подписи «другого сервиса»: токены, подписанные им, сервис не должен принимать. Не секрет.
 ANOTHER_JWT_SECRET = "another-test-secret-9876543210abcdef9876543210abcdef"  # noqa: S105 — фиктивный ключ
 
 
-def init_data_secret(bot_token: str) -> bytes:
-    """Ключ проверки подписи: HMAC-SHA-256 от токена бота с ключом `WebAppData`.
-
-    В документации Telegram вызов записан как `HMAC_SHA256(<bot_token>, "WebAppData")`;
-    сообщение здесь — токен бота, ключ — константа.
-    """
-    return hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+async def create_login_request(client: httpx.AsyncClient) -> httpx.Response:
+    """`POST /api/auth/telegram` — без тела и без заголовка `Authorization`: ответ создания
+    запроса на вход."""
+    return await client.post(TELEGRAM_PATH)
 
 
-def data_check_string(pairs: Sequence[tuple[str, str]]) -> str:
-    """Строка проверки: все полученные поля, кроме `hash`, отсортированы и соединены `\\n`."""
-    return "\n".join(f"{key}={value}" for key, value in sorted(pairs) if key != "hash")
-
-
-def encode_init_data(pairs: Sequence[tuple[str, str]]) -> str:
-    """Кодирует пары «поле-значение» как строку запроса — так же, как `URLSearchParams`."""
-    return urlencode(pairs)
-
-
-def sign_pairs(pairs: Sequence[tuple[str, str]], bot_token: str = TEST_BOT_TOKEN) -> str:
-    """`initData` из пар «поле-значение» в заданном составе, с дубликатами в том числе:
-    `hash` — hex(HMAC-SHA-256 от строки проверки); поля в перемешанном порядке."""
-    signature = hmac.new(
-        init_data_secret(bot_token),
-        data_check_string(pairs).encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-    signed = [*pairs, ("hash", signature)]
-    RANDOM.shuffle(signed)
-    return encode_init_data(signed)
-
-
-def sign_init_data(fields: Mapping[str, str], bot_token: str = TEST_BOT_TOKEN) -> str:
-    """`initData` из полей без повторений — подписанные данные, как их прислал бы Telegram."""
-    return sign_pairs(list(fields.items()), bot_token)
-
-
-def make_init_data(
+async def approve_login(
+    app: FastAPI,
+    login_token: str,
     *,
     telegram_id: int,
-    first_name: str = "Иван",
-    last_name: str | None = None,
-    auth_date: int,
-    user: str | None = None,
-    extra_fields: Mapping[str, str] | None = None,
-    bot_token: str = TEST_BOT_TOKEN,
-) -> str:
-    """Подписанные данные, как их прислал бы Telegram для пользователя.
-
-    `user` задаёт значение поля `user` целиком (для непригодных значений), `extra_fields`
-    добавляет прочие поля initData (`signature`, `chat_instance`, …).
-    """
-    if user is None:
-        user_object: dict[str, object] = {"id": telegram_id, "first_name": first_name}
-        if last_name is not None:
-            user_object["last_name"] = last_name
-        user = json.dumps(user_object, ensure_ascii=False, separators=(",", ":"))
-    fields = {
-        "auth_date": str(auth_date),
-        "query_id": "AAHdHcLAAAAADcjGZgWW9xT8",
-        "user": user,
-        **(extra_fields or {}),
-    }
-    return sign_init_data(fields, bot_token)
+    first_name: str | None = IVAN_FIRST_NAME,
+    last_name: str | None = IVAN_LAST_NAME,
+) -> ApproveOutcome:
+    """Подтверждает запрос аккаунтом — прямо функцией модели, той же, что вызывает
+    обработчик бота."""
+    name = " ".join(part for part in (first_name, last_name) if part)
+    async with app_session(app) as session:
+        return await approve_login_request(
+            session, token=login_token, telegram_id=telegram_id, name=name, now=utc_now()
+        )
 
 
-def parse_init_data(init_data: str) -> list[tuple[str, str]]:
-    """Пары «поле-значение» в том порядке, в каком они закодированы в строке."""
-    return parse_qsl(init_data, keep_blank_values=True)
+async def claim_login(client: httpx.AsyncClient, login_token: str, secret: str) -> httpx.Response:
+    """`POST /api/auth/telegram/poll` с токеном и секретом запроса на вход."""
+    return await client.post(POLL_PATH, json={"login_token": login_token, "secret": secret})
 
 
-def field_values(init_data: str, name: str) -> list[str]:
-    """Все значения поля (обычно одно; два — если поле продублировано)."""
-    return [value for key, value in parse_init_data(init_data) if key == name]
-
-
-def replace_field(init_data: str, name: str, value: str) -> str:
-    """Подменяет значение поля, не переподписывая данные: `hash` остаётся прежним, поэтому
-    подпись больше не соответствует данным."""
-    return encode_init_data(
-        [
-            (key, value if key == name else old_value)
-            for key, old_value in parse_init_data(init_data)
-        ]
+async def log_in(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    *,
+    telegram_id: int | None = None,
+    first_name: str | None = IVAN_FIRST_NAME,
+    last_name: str | None = IVAN_LAST_NAME,
+) -> httpx.Response:
+    """Вход целиком: создание запроса, подтверждение аккаунтом, получение токена — возвращает
+    ответ `POST /api/auth/telegram/poll` (200 с токеном доступа)."""
+    await wait_bot_ready(app)
+    created = await create_login_request(client)
+    assert created.status_code == 200, created.text
+    request = created.json()
+    approved = await approve_login(
+        app,
+        request["login_token"],
+        telegram_id=telegram_id if telegram_id is not None else unique_telegram_id(),
+        first_name=first_name,
+        last_name=last_name,
     )
-
-
-def remove_fields(init_data: str, *names: str) -> str:
-    """Убирает поля (`hash`, `auth_date`, `user`), ничего больше не меняя."""
-    return encode_init_data(
-        [(key, value) for key, value in parse_init_data(init_data) if key not in names]
-    )
-
-
-def add_fields(init_data: str, *pairs: tuple[str, str]) -> str:
-    """Дописывает пары «поле-значение» (дубликат поля), не переподписывая данные."""
-    return encode_init_data([*parse_init_data(init_data), *pairs])
-
-
-def tamper_hash(init_data: str) -> str:
-    """Меняет первый символ `hash` на другой шестнадцатеричный — подпись больше не совпадает."""
-    (signature,) = field_values(init_data, "hash")
-    another_digit = "0" if signature[0] != "0" else "1"
-    return replace_field(init_data, "hash", another_digit + signature[1:])
+    assert approved is ApproveOutcome.APPROVED
+    return await claim_login(client, request["login_token"], request["secret"])
 
 
 def tamper_signature(token: str) -> str:
@@ -190,7 +132,7 @@ def unique_telegram_id() -> int:
 
 
 def now() -> int:
-    """Текущее Unix-время — для `auth_date` свежих данных и времени выдачи токенов."""
+    """Текущее Unix-время — для времени выдачи токенов."""
     return int(time.time())
 
 

@@ -2,16 +2,7 @@ import { LoadingOutlined } from '@ant-design/icons';
 import { Button, Result, Spin } from 'antd';
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 
-import {
-  LOGIN_ACTION_LABEL,
-  LOGIN_FAILED_HEADING,
-  LOGIN_HEADING,
-  RETRY_LABEL,
-  SIGNED_OUT_MESSAGE,
-  SIGNING_IN_MESSAGE,
-  TELEGRAM_REQUIRED_HEADING,
-  TELEGRAM_REQUIRED_MESSAGE,
-} from './messages';
+import { LOGIN_FAILED_HEADING, LOGIN_HEADING, RETRY_LABEL, SIGNING_IN_MESSAGE } from './messages';
 
 interface ActionProps {
   /**
@@ -24,32 +15,34 @@ interface ActionProps {
 interface AuthScreenProps {
   title: string;
   /**
-   * Перевести фокус на заголовок при появлении экрана. Экран возникает после действия
-   * пользователя (выход), а кнопка, на которой был фокус, исчезает вместе с оболочкой —
-   * без явного перевода фокус теряется, и скринридер не сообщает, где пользователь.
+   * Переводит фокус на заголовок при каждом изменении значения (и при появлении экрана
+   * с заданным значением). Экран перестраивается после действия пользователя (выход,
+   * «Отмена», «Войти через Telegram»), а кнопка, на которой был фокус, исчезает или
+   * блокируется — без явного перевода фокус теряется, и скринридер не сообщает, где
+   * пользователь. Не задан — фокус не трогается (исходный экран входа).
    */
-  focusOnMount?: boolean;
+  focusOn?: number;
   children: ReactNode;
 }
 
 /**
  * Рамка экрана входа: единственный `h1` — заголовок экрана. На экранах с иллюстрацией antd
  * `Result` он скрытый, а видимый заголовок рисует `Result` (не элемент заголовка) — как на
- * странице 404 оболочки. Вне Telegram обёртка та же (форма для разработки).
+ * странице 404 оболочки.
  */
-export function AuthScreen({ title, focusOnMount = false, children }: AuthScreenProps) {
+export function AuthScreen({ title, focusOn, children }: AuthScreenProps) {
   const titleId = useId();
   const titleRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (focusOnMount) titleRef.current?.focus();
-  }, [focusOnMount]);
+    if (focusOn !== undefined) titleRef.current?.focus();
+  }, [focusOn]);
   return (
     <section className="app-auth-screen" aria-labelledby={titleId}>
       {/* `tabIndex={-1}` делает заголовок программируемо фокусируемым, не добавляя его в порядок Tab. */}
       <h1
         id={titleId}
         className="app-visually-hidden"
-        tabIndex={focusOnMount ? -1 : undefined}
+        tabIndex={focusOn === undefined ? undefined : -1}
         ref={titleRef}
       >
         {title}
@@ -80,7 +73,7 @@ interface LoginFailureProps extends ActionProps {
 
 /**
  * Экран «Не удалось войти»: причина отказа и кнопка «Повторить». Результат — живая область
- * `alert`: экран появляется вместо сплэша без действия пользователя, и скринридер должен
+ * `alert`: экран появляется без действия пользователя (ответ API), и скринридер должен
  * объявить отказ сам, а не ждать обхода страницы.
  */
 export function LoginFailure({ message, pending = false, onRetry }: LoginFailureProps) {
@@ -97,36 +90,6 @@ export function LoginFailure({ message, pending = false, onRetry }: LoginFailure
           </Button>
         }
       />
-    </AuthScreen>
-  );
-}
-
-/**
- * Экран «Вход» в Telegram после «Выйти»: кнопка «Войти». Появляется вместо приложения после
- * нажатия «Выйти» — фокус переводится на заголовок экрана (см. `AuthScreen`).
- */
-export function SignedOut({ pending = false, onLogin }: ActionProps & { onLogin: () => void }) {
-  return (
-    <AuthScreen title={LOGIN_HEADING} focusOnMount>
-      <Result
-        icon={null}
-        title={LOGIN_HEADING}
-        subTitle={SIGNED_OUT_MESSAGE}
-        extra={
-          <Button type="primary" block disabled={pending} onClick={onLogin}>
-            {LOGIN_ACTION_LABEL}
-          </Button>
-        }
-      />
-    </AuthScreen>
-  );
-}
-
-/** Экран вне Telegram без флага разработки и без сохранённого токена: приложение — Mini App. */
-export function TelegramRequired() {
-  return (
-    <AuthScreen title={TELEGRAM_REQUIRED_HEADING}>
-      <Result icon={null} title={TELEGRAM_REQUIRED_HEADING} subTitle={TELEGRAM_REQUIRED_MESSAGE} />
     </AuthScreen>
   );
 }

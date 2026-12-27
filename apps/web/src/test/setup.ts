@@ -1,18 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, vi } from 'vitest';
 
-// Мост Telegram заменён заглушкой по умолчанию: настоящий SDK в тесты не грузится, а среда
-// каждого теста — обычный браузер без данных входа. Поведение самого моста проверяет только
-// `shared/telegram/telegramBridge.test.ts` (там заглушка снята, а пакет SDK подменён).
-// Тесту, которому нужен Telegram, достаточно переопределить заглушку:
-// `vi.mocked(getTelegramInitData).mockReturnValue(…)`; параметр запуска прямой ссылки —
-// `vi.mocked(getTelegramStartParam).mockReturnValue(…)`.
-vi.mock('../shared/telegram/telegramBridge', () => ({
-  getTelegramInitData: vi.fn((): string | null => null),
-  initTelegramBridge: vi.fn(),
-  getTelegramStartParam: vi.fn((): string | null => null),
-}));
-
 // Движение antd в тестах выключено: в jsdom переходы antd не завершаются (событие
 // `transitionend` не наступает), и `Modal` остаётся в DOM после закрытия — закрытие
 // окна нельзя ни проверить, ни снять блокировку с кнопок. Тема та же, что в приложении,

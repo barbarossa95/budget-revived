@@ -7,16 +7,20 @@ import { usePostAuthDev } from '../../shared/api/generated';
 import type { DevLoginRequest } from '../../shared/api/generated/model';
 import { getErrorMessage, isApiError } from '../../shared/api/errors';
 import { startSession } from './AuthProvider';
-import { AuthScreen } from './AuthScreens';
-import { LOGIN_ACTION_LABEL, LOGIN_HEADING } from './messages';
 
 /*
  * Форма входа для разработки: существует только в сборке с `VITE_DEV_AUTH_ENABLED=true`
- * (показывает её `RequireAuth`). Сообщения, которые нужны только этой форме, объявлены
- * здесь — вместе с ней они удаляются из production-сборки.
+ * (показывает её экран входа — под кнопкой «Войти через Telegram»). Сообщения, которые нужны
+ * только этой форме, объявлены здесь — вместе с ней они удаляются из production-сборки.
+ *
+ * Рамку экрана и единственный заголовок даёт экран входа: форма — только содержимое,
+ * собственного `h1` у неё нет.
  */
 
 const DEV_LOGIN_TITLE = 'Вход для разработки';
+
+/** Кнопка отправки формы — «Войти»; главное действие экрана входа — «Войти через Telegram». */
+const DEV_LOGIN_ACTION_LABEL = 'Войти';
 
 /** Форма включена у веб-клиента, а заглушка входа на API — нет (`APP_ENV=dev` и `DEV_AUTH_ENABLED=true`). */
 const STUB_DISABLED_MESSAGE = 'Вход для разработки выключен на сервере';
@@ -97,7 +101,7 @@ export function DevLoginForm() {
   };
 
   return (
-    <AuthScreen title={LOGIN_HEADING}>
+    <>
       <p className="app-auth-heading">{DEV_LOGIN_TITLE}</p>
       {failure !== null && (
         <Alert
@@ -132,9 +136,9 @@ export function DevLoginForm() {
           <Input maxLength={255} autoComplete="off" />
         </Form.Item>
         <Button type="primary" htmlType="submit" block disabled={pending}>
-          {LOGIN_ACTION_LABEL}
+          {DEV_LOGIN_ACTION_LABEL}
         </Button>
       </Form>
-    </AuthScreen>
+    </>
   );
 }

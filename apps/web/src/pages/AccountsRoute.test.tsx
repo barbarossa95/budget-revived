@@ -11,11 +11,12 @@ import {
   requestsTo,
   stubFetch,
   unauthorized,
+  waitForSessionEndedScreen,
 } from '../test/auth';
 import { renderApp } from '../test/render';
 
-// Настоящее приложение в обычном браузере: подмены флага разработки нет (форма для разработки
-// не существует), мост Telegram — заглушка без initData.
+// Настоящее приложение в обычном браузере без флага разработки: без сессии показывается экран
+// входа с кнопкой «Войти через Telegram» (запрос на вход не отправляется сам).
 
 const LIST = '/api/accounts';
 const CASH_URL = `${LIST}/${CASH.id}`;
@@ -38,7 +39,8 @@ describe('Раздел «Счета» доступен только вошедш
 
     renderApp(<App />, { initialEntries: ['/accounts'] });
 
-    expect(screen.getAllByText('Откройте приложение в Telegram')).toHaveLength(2);
+    expect(screen.getByRole('heading', { level: 1, name: 'Вход' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Войти через Telegram' })).toBeEnabled();
     expect(screen.queryByRole('heading', { level: 1, name: 'Счета' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Создать счёт' })).not.toBeInTheDocument();
     expect(screen.queryByText('Загружаем счета…')).not.toBeInTheDocument();
@@ -66,11 +68,10 @@ describe('Ответ 401 в разделе «Счета» обрабатывае
 
     renderAccountApp();
 
-    expect(await screen.findAllByText('Откройте приложение в Telegram')).not.toHaveLength(0);
+    await waitForSessionEndedScreen();
     expect(requestsTo(fetchMock, LIST)).toHaveLength(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(window.localStorage.getItem('budgen.access_token')).toBeNull();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { level: 1, name: 'Счета' })).not.toBeInTheDocument();
     expect(screen.queryByText('Что-то пошло не так')).not.toBeInTheDocument();

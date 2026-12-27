@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Budgen Revived — API семейного учёта расходов"
 requires-python = ">=3.13"
 dependencies = [
+    "aiogram>=3.34.0",
     "aiosqlite>=0.22.1",
     "alembic>=1.20.1",
     "fastapi>=0.168.3",

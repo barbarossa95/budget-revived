@@ -1,25 +1,22 @@
 /**
- * Ссылки-приглашения составляет клиент: сервер знает только токен. Токен подставляется
- * в адрес с кодированием — значение параметра запуска Telegram может быть любым.
+ * Ссылки-приглашения составляет клиент: сервер знает только токен. Приложение — обычное
+ * веб-приложение, поэтому ссылка всегда ведёт на источник, с которого оно открыто: она
+ * работает в любом браузере, включая встроенный браузер Telegram.
  */
 
-/** Веб-ссылка: `<origin>/join/<токен>` — маршрут присоединения в браузере. */
+/**
+ * Веб-ссылка: `<origin>/join/<токен>` — маршрут присоединения в браузере. Токен кодируется:
+ * по контракту служебных символов URL в нём нет, и кодирование ничего не меняет, — но адрес
+ * остаётся корректным и при любом ином значении ответа.
+ */
 export const webInviteLink = (origin: string, token: string): string =>
   `${origin}/join/${encodeURIComponent(token)}`;
 
-/** Прямая ссылка на Mini App: `https://t.me/<бот>/app?startapp=<токен>`. */
-export const telegramInviteLink = (botUsername: string, token: string): string =>
-  `https://t.me/${botUsername}/app?startapp=${encodeURIComponent(token)}`;
-
 export interface InviteLinkOptions {
-  /** Имя бота без `@`; `null` — веб-ссылка. */
-  botUsername: string | null;
   /** Источник, с которого открыто приложение (`window.location.origin`). */
   origin: string;
 }
 
-/**
- * Единственная показываемая ссылка: Telegram-ссылка, когда задано имя бота, иначе веб-ссылка.
- */
-export const inviteLinkFor = (token: string, { botUsername, origin }: InviteLinkOptions): string =>
-  botUsername === null ? webInviteLink(origin, token) : telegramInviteLink(botUsername, token);
+/** Единственная показываемая ссылка — веб-адрес источника. */
+export const inviteLinkFor = (token: string, { origin }: InviteLinkOptions): string =>
+  webInviteLink(origin, token);

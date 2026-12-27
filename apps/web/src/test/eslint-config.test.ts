@@ -26,7 +26,6 @@ const NETWORK_ACCESS: Record<string, string> = {
 
 const MUTATOR = 'src/shared/api/mutator.ts';
 const PAGE = 'src/pages/Example.tsx';
-const BRIDGE = 'src/shared/telegram/telegramBridge.ts';
 const AUTH_PROVIDER = 'src/app/auth/AuthProvider.tsx';
 
 describe.each(Object.entries(NETWORK_ACCESS))(
@@ -82,7 +81,7 @@ describe('Линтер: границы исключения', () => {
   });
 });
 
-// Импорты пакетов SDK Telegram (в том числе тот, от которого зависит сам SDK).
+// Импорты пакетов SDK Telegram (в том числе тот, от которого зависел сам SDK).
 const TELEGRAM_SDK_IMPORTS: Record<string, string> = {
   '@telegram-apps/sdk':
     "import { isTMA } from '@telegram-apps/sdk';\nexport const inTelegram = isTMA;",
@@ -90,42 +89,39 @@ const TELEGRAM_SDK_IMPORTS: Record<string, string> = {
     "import { postEvent } from '@telegram-apps/bridge';\nexport const ready = () => postEvent('web_app_ready');",
 };
 
+// Правило действует на любой файл `src`: модуля, которому разрешён импорт SDK, больше нет
+// (клиент — обычное веб-приложение), поэтому файла-исключения в конфигурации нет.
+const SRC_FILES = [PAGE, AUTH_PROVIDER, 'src/app/auth/LoginScreen.tsx', 'src/shared/sdk.ts'];
+
 describe.each(Object.entries(TELEGRAM_SDK_IMPORTS))(
   'Линтер: импорт пакета «%s»',
   (_package, code) => {
-    it.each([PAGE, AUTH_PROVIDER])(
-      'в %s — ошибка с подсказкой о единственном модуле моста',
+    it.each(SRC_FILES)(
+      'в %s — ошибка с подсказкой, что клиент не использует SDK Telegram',
       async (file) => {
         const { messages, errorCount } = await lint(code, file);
 
         expect(errorCount).toBe(1);
         expect(messages[0]?.ruleId).toBe('no-restricted-imports');
-        expect(messages[0]?.message).toContain('src/shared/telegram/telegramBridge.ts');
+        expect(messages[0]?.message).toContain('не использует SDK Telegram');
       },
     );
-
-    it('в src/shared/telegram/telegramBridge.ts — разрешено, замечаний нет', async () => {
-      const { messages, errorCount, warningCount } = await lint(code, BRIDGE);
-
-      expect(messages).toEqual([]);
-      expect(errorCount).toBe(0);
-      expect(warningCount).toBe(0);
-    });
   },
 );
 
-describe('Линтер: граница исключения для моста Telegram', () => {
-  it('Исключение действует только для самого модуля моста, не для соседних файлов', async () => {
-    const { errorCount, messages } = await lint(
-      "import { isTMA } from '@telegram-apps/sdk';\nexport const inTelegram = isTMA;",
-      'src/shared/telegram/telegramBridge.test.ts',
-    );
+describe('Линтер: правило SDK Telegram', () => {
+  it('Исключений нет: импорт запрещён и в тестах, и в любом другом каталоге `src`', async () => {
+    const code = "import { isTMA } from '@telegram-apps/sdk';\nexport const inTelegram = isTMA;";
 
-    expect(errorCount).toBe(1);
-    expect(messages[0]?.ruleId).toBe('no-restricted-imports');
+    for (const file of ['src/test/example.test.ts', 'src/shared/example.ts']) {
+      const { errorCount, messages } = await lint(code, file);
+
+      expect(errorCount, file).toBe(1);
+      expect(messages[0]?.ruleId).toBe('no-restricted-imports');
+    }
   });
 
-  it('Импорт типов из SDK вне моста тоже запрещён', async () => {
+  it('Импорт типов из SDK тоже запрещён', async () => {
     const { errorCount, messages } = await lint(
       "import type { LaunchParams } from '@telegram-apps/sdk';\nexport type Params = LaunchParams;",
       PAGE,
@@ -138,10 +134,21 @@ describe('Линтер: граница исключения для моста Te
   it('Подмена пакета в тесте (vi.mock) — не импорт и правилу не подчиняется', async () => {
     const { errorCount, messages } = await lint(
       "vi.mock('@telegram-apps/sdk', () => ({ isTMA: vi.fn() }));",
-      'src/shared/telegram/telegramBridge.test.ts',
+      'src/test/example.test.ts',
     );
 
     expect(errorCount).toBe(0);
     expect(messages.some(({ ruleId }) => ruleId?.startsWith('no-restricted'))).toBe(false);
+  });
+
+  it('Прочие импорты правило не затрагивает', async () => {
+    const { messages, errorCount, warningCount } = await lint(
+      "import { Button } from 'antd';\nexport const component = Button;",
+      PAGE,
+    );
+
+    expect(messages).toEqual([]);
+    expect(errorCount).toBe(0);
+    expect(warningCount).toBe(0);
   });
 });

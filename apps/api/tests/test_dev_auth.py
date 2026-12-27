@@ -10,10 +10,9 @@ from app.core.request_limits import MAX_REQUEST_BODY_BYTES
 from app.core.security import MAX_TELEGRAM_ID
 from app.schemas.auth import BEARER
 from tests.helpers import Api, count_users
-from tests.telegram import bearer_headers, claims_of, make_init_data, now, unique_telegram_id
+from tests.telegram import bearer_headers, claims_of, log_in, unique_telegram_id
 
 DEV_PATH = "/api/auth/dev"
-TELEGRAM_PATH = "/api/auth/telegram"
 ME_PATH = "/api/me"
 MISSING_PATH = "/api/auth/no-such-route"
 NOT_FOUND_BODY = {"detail": "Not Found"}
@@ -127,18 +126,15 @@ async def test_enabled_stub_without_name_uses_fallback(api: Api) -> None:
         assert response.json()["user"]["telegram_id"] == 43
 
 
-async def test_stub_and_telegram_login_share_the_user(api: Api) -> None:
+async def test_stub_and_telegram_login_share_the_user(bot_api: None, api: Api) -> None:
     """Заглушка создаёт или обновляет того же пользователя, что и вход по Telegram:
-    тому же `telegram_id` соответствует тот же `id`, ответ — той же формы."""
+    тому же `telegram_id` соответствует тот же `id`, ответ — той же формы. Вход идёт по
+    настоящей цепочке (создание запроса, подтверждение ботом, получение токена), поэтому
+    приложение запущено с опросом сообщений и подменённой сессией Bot API."""
     telegram_id = unique_telegram_id()
-    async with api(**ENABLED) as (_, client):
-        via_telegram = await client.post(
-            TELEGRAM_PATH,
-            json={
-                "init_data": make_init_data(
-                    telegram_id=telegram_id, first_name="Иван", last_name="Петров", auth_date=now()
-                )
-            },
+    async with api(**ENABLED, telegram_bot_updates="polling") as (app, client):
+        via_telegram = await log_in(
+            app, client, telegram_id=telegram_id, first_name="Иван", last_name="Петров"
         )
         via_stub = await client.post(
             DEV_PATH, json={"telegram_id": telegram_id, "name": "Иван Петров"}
@@ -147,6 +143,7 @@ async def test_stub_and_telegram_login_share_the_user(api: Api) -> None:
         assert via_telegram.status_code == 200
         assert via_stub.status_code == 200
         assert via_stub.json()["user"] == via_telegram.json()["user"]
+        assert set(via_stub.json()) == set(via_telegram.json()) == TOKEN_KEYS
         me = await client.get(ME_PATH, headers=bearer_headers(via_stub.json()["access_token"]))
         assert me.status_code == 200
         assert me.json() == via_stub.json()["user"]

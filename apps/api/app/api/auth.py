@@ -1,11 +1,13 @@
-"""Маршруты аутентификации: вход по данным Telegram, заглушка входа для разработки и
-текущий пользователь. Порядок маршрутов задаёт порядок операций в контракте."""
+"""Маршруты аутентификации: запрос на вход через Telegram и получение по нему токена
+доступа, заглушка входа для разработки и текущий пользователь. Порядок маршрутов задаёт
+порядок операций в контракте."""
 
 import logging
 from collections.abc import Callable, Coroutine
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import Match
@@ -19,32 +21,52 @@ from app.api.deps import (
     get_settings,
     settings_of,
 )
+from app.bot.runtime import bot_runtime_of
 from app.core.config import Settings
 from app.core.db import get_session
 from app.core.json_body import StrictJSONRoute
-from app.core.security import (
-    FALLBACK_NAME,
-    InvalidInitDataError,
-    RejectionReason,
-    create_access_token,
-    verify_init_data,
+from app.core.security import FALLBACK_NAME, create_access_token
+from app.core.tokens import generate_token
+from app.models.base import utc_now
+from app.models.telegram_login_request import (
+    Issued,
+    Pending,
+    consume_login_request,
+    create_login_request,
+    delete_expired_login_requests,
 )
 from app.models.user import fit_name, upsert_user
 from app.schemas.auth import (
     BEARER,
     DevLoginRequest,
     ErrorResponse,
-    TelegramLoginRequest,
+    LoginPendingResponse,
+    LoginPollRequest,
+    LoginRequestResponse,
     TokenResponse,
     UserResponse,
 )
 
 logger = logging.getLogger(__name__)
 
-INVALID_INIT_DATA_DETAIL = "Недействительные данные входа Telegram"
+# Тексты отказов входа — они же описания ответов в контракте.
+LOGIN_UNAVAILABLE_DETAIL = "Вход через Telegram недоступен"
+LOGIN_REQUEST_GONE_DETAIL = "Запрос на вход истёк или неизвестен"
 
-UNAUTHORIZED_LOGIN_RESPONSE: dict[int | str, dict[str, object]] = {
-    status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": INVALID_INIT_DATA_DETAIL}
+LOGIN_UNAVAILABLE_RESPONSE: dict[int | str, dict[str, object]] = {
+    status.HTTP_503_SERVICE_UNAVAILABLE: {
+        "model": ErrorResponse,
+        "description": LOGIN_UNAVAILABLE_DETAIL,
+    }
+}
+LOGIN_REQUEST_GONE_RESPONSE: dict[int | str, dict[str, object]] = {
+    status.HTTP_410_GONE: {"model": ErrorResponse, "description": LOGIN_REQUEST_GONE_DETAIL}
+}
+LOGIN_PENDING_RESPONSE: dict[int | str, dict[str, object]] = {
+    status.HTTP_202_ACCEPTED: {
+        "model": LoginPendingResponse,
+        "description": "Запрос на вход ожидает подтверждения в Telegram",
+    }
 }
 # Заглушка входа отвечает 404, пока выключена, — как несуществующий маршрут. Общие описания
 # 401 защищённого маршрута и 413 — в `app/api/deps.py`.
@@ -55,6 +77,27 @@ NOT_FOUND_RESPONSE: dict[int | str, dict[str, object]] = {
         "и DEV_AUTH_ENABLED=true",
     }
 }
+
+# Глубокая ссылка бота: параметр `start` — до 64 символов base64url, токен запроса — 43.
+TELEGRAM_LINK = "https://t.me/{username}?start={token}"
+
+CREATE_LOGIN_DESCRIPTION = (
+    "Создаёт запрос на вход через Telegram и возвращает его токен, секрет, глубокую ссылку "
+    "бота и срок действия. Тела запроса нет.\n\n"
+    "Ссылку открывают в браузере: в Telegram нажимают «Начать», и бот привязывает запрос "
+    "к аккаунту отправителя. Затем токен доступа получают вызовом "
+    "`POST /api/auth/telegram/poll` с токеном и секретом. Открытые значения показываются "
+    "только в этом ответе — в базе хранятся их дайджесты.\n\n"
+    "Отвечает 503, пока бот не принимает сообщения: токен бота не задан, опрос сообщений "
+    "выключен или не идёт."
+)
+POLL_DESCRIPTION = (
+    "Отдаёт токен доступа по подтверждённому запросу на вход — один раз.\n\n"
+    "Пока запрос ожидает подтверждения в Telegram, отвечает 202 с "
+    '`{"status": "pending"}`; после подтверждения — 200 с токеном доступа. Один и тот же '
+    "410 — для неизвестного токена, неверного секрета, истёкшего срока и повторного "
+    "использования."
+)
 
 router = APIRouter(route_class=StrictJSONRoute)
 
@@ -107,44 +150,77 @@ async def issue_token(
 
 @router.post(
     "/auth/telegram",
-    summary="Вход по данным Telegram",
-    response_model=TokenResponse,
-    responses={**UNAUTHORIZED_LOGIN_RESPONSE, **TOO_LARGE_RESPONSE},
+    summary="Запрос на вход через Telegram",
+    description=CREATE_LOGIN_DESCRIPTION,
+    response_model=LoginRequestResponse,
+    responses={**LOGIN_UNAVAILABLE_RESPONSE, **TOO_LARGE_RESPONSE},
 )
 async def post_auth_telegram(
-    payload: TelegramLoginRequest,
+    request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
     session: Annotated[AsyncSession, Depends(get_session)],
-) -> TokenResponse:
-    """Проверяет подпись и свежесть `initData` Mini App, создаёт или обновляет пользователя
-    и выдаёт токен доступа.
+) -> LoginRequestResponse:
+    """Создаёт запрос на вход и отвечает ссылкой бота.
 
-    Любой отказ — один и тот же 401: причина (код) пишется в журнал и не раскрывается
-    клиенту. Без токена бота вход закрыт (fail closed).
+    Готовность бота читается из памяти среды выполнения — без обращения к Bot API: иначе
+    при недоступном Telegram запрос входа ждал бы ответа до таймаута сессии. Тела нет:
+    контекст запроса (браузер, время) нужен был бы для экрана подтверждения, а его нет.
     """
-    bot_token = (
-        settings.telegram_bot_token.get_secret_value()
-        if settings.telegram_bot_token is not None
-        else None
+    runtime = bot_runtime_of(request.app.state)
+    if runtime is None or not runtime.ready:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=LOGIN_UNAVAILABLE_DETAIL)
+    username = runtime.username
+    if username is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=LOGIN_UNAVAILABLE_DETAIL)
+    now = utc_now()
+    # Очистка истёкших запросов — при создании нового, без отдельного таймера.
+    await delete_expired_login_requests(session, now=now)
+    token, secret = generate_token(), generate_token()
+    create_login_request(
+        session,
+        token=token,
+        secret=secret,
+        now=now,
+        expires_seconds=settings.telegram_login_request_ttl_seconds,
     )
-    try:
-        telegram_user = verify_init_data(
-            payload.init_data,
-            bot_token=bot_token,
-            max_age_seconds=settings.telegram_init_data_max_age_seconds,
+    await session.commit()
+    return LoginRequestResponse(
+        login_token=token,
+        secret=secret,
+        deep_link=TELEGRAM_LINK.format(username=username, token=token),
+        expires_in=settings.telegram_login_request_ttl_seconds,
+    )
+
+
+@router.post(
+    "/auth/telegram/poll",
+    summary="Получение токена доступа по запросу на вход",
+    description=POLL_DESCRIPTION,
+    response_model=TokenResponse,
+    responses={**LOGIN_PENDING_RESPONSE, **LOGIN_REQUEST_GONE_RESPONSE, **TOO_LARGE_RESPONSE},
+)
+async def post_auth_telegram_poll(
+    payload: LoginPollRequest,
+    settings: Annotated[Settings, Depends(get_settings)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> TokenResponse | Response:
+    """Отдаёт токен доступа по подтверждённому запросу — однократно.
+
+    Потребление запроса и создание пользователя фиксируются одним `commit` внутри
+    `issue_token`; сбой базы откатывает оба, и запрос остаётся подтверждённым. Все причины
+    отказа — неизвестный токен, неверный секрет, истёкший срок, повторное использование —
+    дают один и тот же 410, не раскрывая причину.
+    """
+    outcome = await consume_login_request(
+        session, token=payload.login_token, secret=payload.secret, now=utc_now()
+    )
+    if isinstance(outcome, Pending):
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED, content=LoginPendingResponse().model_dump()
         )
-    except InvalidInitDataError as error:
-        # В журнал — только код причины: никогда сами данные, их поля или `hash`.
-        if error.code == RejectionReason.NOT_CONFIGURED:
-            logger.error("Вход через Telegram отклонён: TELEGRAM_BOT_TOKEN не задан")
-        else:
-            logger.info("Данные входа Telegram отклонены: %s", error.code)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail=INVALID_INIT_DATA_DETAIL
-        ) from None
-    return await issue_token(
-        session, settings, telegram_id=telegram_user.id, name=telegram_user.display_name
-    )
+    if not isinstance(outcome, Issued):
+        raise HTTPException(status.HTTP_410_GONE, detail=LOGIN_REQUEST_GONE_DETAIL)
+    return await issue_token(session, settings, telegram_id=outcome.telegram_id, name=outcome.name)
 
 
 def dev_stub_enabled(settings: Settings) -> bool:
@@ -190,7 +266,7 @@ class DevStubRoute(StrictJSONRoute):
 
 
 # Класс маршрута — настройка маршрутизатора, поэтому заглушка живёт в своём, который
-# включается в общий на нужном месте (между входом по Telegram и `/api/me`).
+# включается в общий на нужном месте (между получением токена по запросу и `/api/me`).
 dev_stub_router = APIRouter(route_class=DevStubRoute)
 
 
@@ -200,8 +276,8 @@ dev_stub_router = APIRouter(route_class=DevStubRoute)
     description=(
         "Заглушка входа без Telegram для локальной разработки: создаёт или обновляет "
         "пользователя с заданным `telegram_id` и выдаёт токен доступа — в той же форме, "
-        "что и `POST /api/auth/telegram`. Отвечает 404, пока одновременно не заданы "
-        "`APP_ENV=dev` и `DEV_AUTH_ENABLED=true`."
+        "что и успешный ответ `POST /api/auth/telegram/poll`. Отвечает 404, пока "
+        "одновременно не заданы `APP_ENV=dev` и `DEV_AUTH_ENABLED=true`."
     ),
     response_model=TokenResponse,
     responses={**NOT_FOUND_RESPONSE, **TOO_LARGE_RESPONSE},

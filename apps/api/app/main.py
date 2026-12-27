@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 
 from app import __version__
 from app.api.router import API_PREFIX, api_router
+from app.bot.runtime import BotRuntime
 from app.core.config import Settings
 from app.core.db import Database, restrict_created_files
 from app.core.errors import describe_exception
@@ -23,6 +24,8 @@ APP_TITLE = "Budgen Revived API"
 APP_LOGGER_NAME = "app"
 # Драйвер базы данных: его журнал ограничивается предупреждениями (см. `_configure_logging`).
 SQLITE_DRIVER_LOGGER_NAME = "aiosqlite"
+# Журнал фреймворка бота: на INFO он пишет каждое обновление, на DEBUG — адреса запросов.
+AIoGRAM_LOGGER_NAME = "aiogram"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 INTERNAL_SERVER_ERROR_DETAIL = "Internal Server Error"
 # U+FFFD: символ, которым заменяется то, что не кодируется в UTF-8.
@@ -48,6 +51,18 @@ def _configure_logging(level: str) -> None:
     # явно, поэтому записи не появляются ни при `LOG_LEVEL=DEBUG`, ни при DEBUG
     # корневого журнала.
     logging.getLogger(SQLITE_DRIVER_LOGGER_NAME).setLevel(logging.WARNING)
+    # aiogram на уровне INFO пишет каждое обработанное обновление и имя бота, на DEBUG —
+    # запросы к Bot API. Остаются предупреждения и ошибки (неудачные попытки опроса,
+    # трейсбеки исключений обработчиков): токена бота в них нет — aiogram вычёркивает его
+    # из ошибок сети, а обработчик `/start` не пропускает исключения наружу. Обработчик и
+    # формат — те же, что у журнала приложения.
+    aiogram_logger = logging.getLogger(AIoGRAM_LOGGER_NAME)
+    configured = logging.getLevelName(level)
+    aiogram_logger.setLevel(
+        max(logging.WARNING, configured) if isinstance(configured, int) else logging.WARNING
+    )
+    if not aiogram_logger.handlers:
+        aiogram_logger.addHandler(app_logger.handlers[0])
 
 
 logger = logging.getLogger(__name__)
@@ -139,9 +154,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         restrict_created_files()
         database = Database(settings.database_url)
         app.state.database = database
+        bot_runtime: BotRuntime | None = None
         try:
+            if settings.telegram_bot_updates == "polling":
+                # Опрос сообщений бота идёт задачей внутри процесса приложения; старт не
+                # ждёт Bot API, поэтому готовность сервиса от Telegram не зависит.
+                bot_runtime = BotRuntime(settings, database)
+                app.state.bot_runtime = bot_runtime
+                bot_runtime.start()
             yield
         finally:
+            # Сначала бот — его обработчики пишут в базу, — затем движок базы.
+            if bot_runtime is not None:
+                await bot_runtime.stop()
             await database.dispose()
 
     docs_enabled = settings.app_env != "prod"

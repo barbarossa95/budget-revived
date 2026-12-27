@@ -1,4 +1,4 @@
-import { CloseCircleFilled, LoadingOutlined } from '@ant-design/icons';
+import { CloseCircleFilled, ExclamationCircleFilled, LoadingOutlined } from '@ant-design/icons';
 
 /*
  * Общие элементы обратной связи для экранов и диалогов приложения. Значки antd подписаны
@@ -9,9 +9,13 @@ import { CloseCircleFilled, LoadingOutlined } from '@ant-design/icons';
 /** Значок уведомления об ошибке: `Alert type="error"` со свойством `showIcon`. */
 export const ERROR_ALERT_ICON = <CloseCircleFilled aria-hidden />;
 
+/** Значок предупреждающего уведомления: `Alert type="warning"` со свойством `showIcon`. */
+export const WARNING_ALERT_ICON = <ExclamationCircleFilled aria-hidden />;
+
 /**
- * Классы уведомления с действием: `app-alert` разрешает перенос строк, а блок действия
- * `app-alert__actions` в `styles.css` на узком экране переносится под текст.
+ * Классы уведомления с действием («Повторить»). На широком экране действие стоит справа от текста,
+ * на узком (все мобильные) переносится под текст отдельной строкой во всю ширину:
+ * иначе текст сжимается до 3–4 строк рядом с кнопкой.
  */
 export const ALERT_CLASS_NAMES = { root: 'app-alert', actions: 'app-alert__actions' } as const;
 

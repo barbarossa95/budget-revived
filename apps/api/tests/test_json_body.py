@@ -9,8 +9,8 @@ from fastapi import FastAPI
 from app.core.json_body import json_loads_strict
 from tests.helpers import Api
 from tests.sharing import JOIN_PATH
+from tests.telegram import POLL_PATH
 
-TELEGRAM_PATH = "/api/auth/telegram"
 JSON_CONTENT_TYPE = {"Content-Type": "application/json"}
 # Тело с одной константой — и ошибка, которую ждёт от него любой маршрут с телом.
 NAN_BODY = b'{"x": NaN}'
@@ -51,13 +51,16 @@ async def test_non_finite_constants_in_body_get_the_standard_422(api: Api) -> No
             )
             for method, path in operations
         ]
+        # Прочие константы — на получении токена: единственный маршрут входа с телом.
         other_constants = [
-            await client.post(TELEGRAM_PATH, content=body, headers=JSON_CONTENT_TYPE)
+            await client.post(POLL_PATH, content=body, headers=JSON_CONTENT_TYPE)
             for body in (b'{"x": Infinity}', b'{"x": -Infinity}')
         ]
 
     # Маршруты с телом — не только вход: без этой проверки перебор мог бы быть пустым.
-    assert {"/api/auth/dev", "/api/auth/telegram", JOIN_PATH} <= {path for _, path in operations}
+    assert {"/api/auth/dev", "/api/auth/telegram/poll", JOIN_PATH} <= {
+        path for _, path in operations
+    }
     for (method, path), response in zip(operations, rejected, strict=True):
         assert (response.status_code, response.json()) == (422, {"detail": [NAN_ERROR]}), (
             method,

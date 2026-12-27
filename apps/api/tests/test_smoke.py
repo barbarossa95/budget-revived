@@ -29,13 +29,14 @@ def test_session_database_is_temporary_file_with_migrations_applied(
     assert not database_file.is_relative_to(API_DIR)
     # Схема тестовой базы создаётся миграциями: служебная таблица Alembic и таблицы
     # реальных ревизий (`users`, `accounts`, `account_invites`, `account_shares`,
-    # `operations`).
+    # `operations`, `telegram_login_requests`).
     assert sqlite_tables(database_file) == [
         "account_invites",
         "account_shares",
         "accounts",
         "alembic_version",
         "operations",
+        "telegram_login_requests",
         "users",
     ]
 

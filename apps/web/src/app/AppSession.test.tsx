@@ -9,7 +9,8 @@ import { englishAssistiveText } from '../test/a11y';
 import { renderApp } from '../test/render';
 import { App } from './App';
 
-// Обычный браузер с флагом разработки: после выхода показывается форма входа для разработки.
+// Обычный браузер с флагом разработки: после выхода показывается экран входа с кнопкой
+// «Войти через Telegram» и формой входа для разработки под ней.
 vi.mock('../app/env', () => ({ DEV_AUTH_ENABLED: true }));
 
 const PYOTR: UserResponse = {
@@ -26,6 +27,8 @@ const PYOTR_TOKEN: TokenResponse = {
 };
 
 const DEV_LOGIN_TITLE = 'Вход для разработки';
+const TELEGRAM_LOGIN_LABEL = 'Войти через Telegram';
+const TELEGRAM_LOGIN_PATH = '/api/auth/telegram';
 
 const banner = () => screen.getByRole('banner');
 const storedToken = () => window.localStorage.getItem('budgen.access_token');
@@ -39,7 +42,7 @@ afterEach(() => {
 });
 
 describe('Выход из приложения в обычном браузере (флаг разработки включён)', () => {
-  it('«Выйти»: токен удалён из localStorage, показана форма входа для разработки, навигации нет', async () => {
+  it('«Выйти»: токен удалён из localStorage, показаны кнопка «Войти через Telegram» и форма входа для разработки, навигации «Главная» и «Счета» нет; запросов к /api/auth/telegram не было', async () => {
     const fetchMock = stubFetch();
     renderApp(<App />, { initialEntries: ['/accounts'], signedIn: true });
     expect(screen.getByRole('heading', { level: 1, name: 'Счета' })).toBeInTheDocument();
@@ -51,14 +54,16 @@ describe('Выход из приложения в обычном браузер�
     await userEvent.setup().click(within(banner()).getByRole('button', { name: 'Выйти' }));
 
     expect(storedToken()).toBeNull();
+    expect(screen.getByRole('button', { name: TELEGRAM_LOGIN_LABEL })).toBeEnabled();
     expect(screen.getByText(DEV_LOGIN_TITLE)).toBeInTheDocument();
     expect(screen.getByRole('spinbutton', { name: 'Идентификатор Telegram' })).toBeInTheDocument();
     expect(screen.queryByRole('banner')).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Главная' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Счета' })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { level: 1, name: 'Счета' })).not.toBeInTheDocument();
-    // Выход локальный: запросов к API нет.
+    // Выход локальный: запросов к API нет, запрос на вход не отправляется сам.
     expect(fetchMock.mock.calls.length).toBe(requestsBeforeLogout);
+    expect(requestsTo(fetchMock, TELEGRAM_LOGIN_PATH)).toHaveLength(0);
   });
 
   it('После выхода вход с идентификатором 43 и именем «Пётр»: в шапке «Пётр», а не «Иван Петров»', async () => {

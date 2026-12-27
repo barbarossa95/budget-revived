@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event';
 import { useLocation } from 'react-router';
 
 import { App } from '../../app/App';
-import { TELEGRAM_REQUIRED_HEADING } from '../../app/auth/messages';
 import { SERVER_UNREACHABLE_MESSAGE } from '../../shared/api/errors';
 import type {
   OperationCreateRequest,
@@ -19,6 +18,7 @@ import {
   jsonResponse,
   requestsTo,
   unauthorized,
+  waitForSessionEndedScreen,
 } from '../../test/auth';
 import { cssRule, pixels, readFile } from '../../test/css';
 import {
@@ -747,10 +747,9 @@ describe('Окно операции на экране счёта', () => {
       await user.click(addButton());
       await user.type(amountInput(), '500');
       await user.click(submitButton());
-      expect(await screen.findAllByText(TELEGRAM_REQUIRED_HEADING)).not.toHaveLength(0);
+      await waitForSessionEndedScreen();
       expect(window.localStorage.getItem('budgen.access_token')).toBeNull();
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     } finally {
       disableFocusTrap();
     }

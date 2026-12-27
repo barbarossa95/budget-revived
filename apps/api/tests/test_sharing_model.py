@@ -98,9 +98,9 @@ def stored_token_hashes(account_id: uuid.UUID) -> Select[str]:
 
 
 def test_token_is_urlsafe_and_hashed_with_sha256() -> None:
-    """Токен — 43 символа алфавита `A–Z a–z 0–9 - _` (вставляется в путь `/join/<token>` и в
-    `startapp` без кодирования), токены различны; хранится SHA-256 от токена — 64
-    шестнадцатеричные цифры, не равные самому токену."""
+    """Токен — 43 символа алфавита `A–Z a–z 0–9 - _` (вставляется в путь `/join/<token>` без
+    кодирования), токены различны; хранится SHA-256 от токена — 64 шестнадцатеричные цифры,
+    не равные самому токену."""
     alphabet = re.compile(r"[A-Za-z0-9_-]{43}")
 
     tokens = [generate_invite_token() for _ in range(100)]

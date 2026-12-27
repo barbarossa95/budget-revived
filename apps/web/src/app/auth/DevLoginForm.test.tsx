@@ -8,6 +8,7 @@ import { SERVER_UNREACHABLE_MESSAGE } from '../../shared/api/errors';
 import { tokenStorage } from '../../shared/auth/tokenStorage';
 import { accountsResponse } from '../../test/accounts';
 import { englishAssistiveText } from '../../test/a11y';
+import { cssRule, readFile } from '../../test/css';
 import {
   IVAN,
   authorizationOf,
@@ -33,8 +34,10 @@ const TOKEN: TokenResponse = {
 
 const DEV = '/api/auth/dev';
 const ME = '/api/me';
+const TELEGRAM_LOGIN = '/api/auth/telegram';
 
 const DEV_LOGIN_TITLE = 'Вход для разработки';
+const TELEGRAM_LOGIN_LABEL = 'Войти через Telegram';
 const TELEGRAM_ID_LABEL = 'Идентификатор Telegram';
 const NAME_LABEL = 'Имя';
 const STUB_DISABLED = 'Вход для разработки выключен на сервере';
@@ -103,6 +106,28 @@ describe('форма входа для разработки', () => {
     expect(submitButton()).toBeEnabled();
     expect(assistiveText(container)).toEqual([]);
     expectNoAppScreens();
+  });
+
+  it('Форма для разработки — под кнопкой «Войти через Telegram», в отдельном блоке: главное действие выше, форма ниже', () => {
+    stubFetch();
+
+    renderDevApp();
+
+    const loginViaTelegram = screen.getByRole('button', { name: TELEGRAM_LOGIN_LABEL });
+    const formTitle = screen.getByText(DEV_LOGIN_TITLE);
+    expect(
+      loginViaTelegram.compareDocumentPosition(formTitle) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      formTitle.compareDocumentPosition(submitButton()) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // Форма отделена от главного действия линией (правило читается в стилях).
+    expect(formTitle.closest('.app-auth-secondary')).not.toBeNull();
+    // Путь — через переменную: литерал в `new URL('…', import.meta.url)` Vite превращает в адрес ресурса.
+    const stylesUrl = '../styles.css';
+    const css = readFile(new URL(stylesUrl, import.meta.url));
+    expect(cssRule(css, '.app-auth-secondary')).toMatch(/border-top:\s*1px solid/);
+    expect(assistiveText(document.body)).toEqual([]);
   });
 
   it('Идентификатор 42 и имя «Тест»: POST /api/auth/dev с телом и без Authorization; токен сохранён, открыт раздел «Счета» на /accounts', async () => {
@@ -287,7 +312,7 @@ describe('форма входа для разработки', () => {
     expect(requestsTo(fetchMock, DEV)).toHaveLength(1);
   });
 
-  it('Сохранённый токен и ответ 401 на /api/me: ровно один запрос /api/me, токен удалён, показана форма, экранов приложения нет', async () => {
+  it('Сохранённый токен и ответ 401 на /api/me: ровно один запрос /api/me, токен удалён, показан экран входа с формой и уведомлением о завершённой сессии, экранов приложения нет', async () => {
     tokenStorage.set('t-old');
     const fetchMock = stubFetch(unauthorized());
 
@@ -299,6 +324,9 @@ describe('форма входа для разработки', () => {
     expect(authorizationOf(requestsTo(fetchMock, ME)[0]?.[1])).toBe('Bearer t-old');
     expect(storedToken()).toBeNull();
     expect(telegramIdInput()).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Сессия завершилась. Войдите заново.');
+    // Запрос на вход не отправляется без действия пользователя.
+    expect(requestsTo(fetchMock, TELEGRAM_LOGIN)).toHaveLength(0);
     expectNoAppScreens();
   });
 

@@ -19,7 +19,9 @@ from app.core.config import DEV_JWT_SECRET, TEST_JWT_SECRET
 from app.main import INTERNAL_SERVER_ERROR_DETAIL, create_app
 from app.models.account import Account
 from app.models.account_invite import generate_invite_token, hash_invite_token
+from app.models.telegram_login_request import ApproveOutcome
 from app.models.user import upsert_user
+from tests.bot import wait_bot_ready
 from tests.helpers import (
     BASE_URL,
     app_session,
@@ -27,12 +29,22 @@ from tests.helpers import (
     rendered_log,
     run_alembic,
     running,
+    sqlite_rows,
     sqlite_url,
 )
 from tests.operations import operations_path
-from tests.telegram import bearer_headers, make_init_data, make_token, now, unique_telegram_id
+from tests.telegram import (
+    approve_login,
+    bearer_headers,
+    claim_login,
+    create_login_request,
+    log_in,
+    make_token,
+    now,
+    unique_telegram_id,
+)
 
-TELEGRAM_PATH = "/api/auth/telegram"
+POLL_PATH = "/api/auth/telegram/poll"
 DEV_PATH = "/api/auth/dev"
 ME_PATH = "/api/me"
 ACCOUNTS_PATH = "/api/accounts"
@@ -43,8 +55,10 @@ LAST_NAME = "Петров"
 # То, чего не должно быть в журнале и в трейсбеке при сбое базы на пути входа.
 LOGIN_INTERNALS = (NAME, LAST_NAME, "[parameters:", "INSERT", "SELECT", "[SQL:")
 # Оба маршрута входа выдают токен одной функцией (`issue_token`) — отказ базы
-# обрабатывается одинаково.
+# обрабатывается одинаково. `telegram` — получение токена по запросу (`/poll`): создание
+# и подтверждение запроса базу не ломают, ошибку даёт запись пользователя.
 LOGIN_ROUTES = ["telegram", "dev-stub"]
+LOGIN_PATHS = {"telegram": POLL_PATH, "dev-stub": DEV_PATH}
 # Фабрика приложений с пустой базой (фикстура `make_app_with_unmigrated_database`).
 AppFactory = Callable[..., FastAPI]
 
@@ -58,6 +72,25 @@ def make_app_with_unmigrated_database(tmp_path: Path) -> AppFactory:
         settings = make_test_settings(
             database_url=sqlite_url(tmp_path / "empty" / "app.db"), **overrides
         )
+        return create_app(settings)
+
+    return factory
+
+
+@pytest.fixture
+def make_app_without_users_table(tmp_path: Path) -> AppFactory:
+    """Фабрика приложений с базей, в которой нет таблицы `users`: схема доведена до
+    головы, затем таблица удалена. Для заглушки входа это та же ошибка, что и в пустой
+    базе, а для входа через Telegram создание и подтверждение запроса проходят, и ошибку
+    SQLAlchemy (`no such table: users`) даёт именно запись пользователя при получении
+    токена."""
+    database_file = tmp_path / "no-users" / "app.db"
+    url = sqlite_url(database_file)
+    assert run_alembic(url, "upgrade", "head").returncode == 0
+    sqlite_rows(database_file, "DROP TABLE users")
+
+    def factory(**overrides: object) -> FastAPI:
+        settings = make_test_settings(database_url=url, **overrides)
         return create_app(settings)
 
     return factory
@@ -79,19 +112,23 @@ async def client_of(
 
 
 def app_for_login_route(factory: AppFactory, route: str) -> FastAPI:
-    """Для заглушки входа приложение собирается с ней включённой (`APP_ENV=dev`)."""
-    return factory(**({"app_env": "dev", "dev_auth_enabled": True} if route == "dev-stub" else {}))
+    """Приложение маршрута входа. Заглушка собирается с ней включённой (`APP_ENV=dev`);
+    для входа через Telegram включён опрос сообщений (сессия Bot API подменена): создание
+    и подтверждение запроса должны пройти, ошибку даёт только запись пользователя."""
+    if route == "telegram":
+        return factory(telegram_bot_updates="polling")
+    return factory(**{"app_env": "dev", "dev_auth_enabled": True})
 
 
 async def login(
-    client: httpx.AsyncClient, route: str, *, telegram_id: int, name: str
+    app: FastAPI, client: httpx.AsyncClient, route: str, *, telegram_id: int, name: str
 ) -> httpx.Response:
-    """Действительный запрос входа: подписанные данные Telegram или тело заглушки."""
+    """Действительный запрос входа: для входа через Telegram — создание запроса,
+    подтверждение аккаунтом и получение токена по запросу; для заглушки — тело заглушки."""
     if route == "telegram":
-        init_data = make_init_data(
-            telegram_id=telegram_id, first_name=name, last_name=LAST_NAME, auth_date=now()
+        return await log_in(
+            app, client, telegram_id=telegram_id, first_name=name, last_name=LAST_NAME
         )
-        return await client.post(TELEGRAM_PATH, json={"init_data": init_data})
     return await client.post(
         DEV_PATH, json={"telegram_id": telegram_id, "name": f"{name} {LAST_NAME}"}
     )
@@ -99,20 +136,23 @@ async def login(
 
 @pytest.mark.parametrize("route", LOGIN_ROUTES)
 async def test_login_fails_with_generic_500_and_logs_only_the_error_class(
-    make_app_with_unmigrated_database: AppFactory,
+    make_app_without_users_table: AppFactory,
     caplog: pytest.LogCaptureFixture,
     route: str,
 ) -> None:
-    """Сценарий «Сбой базы при входе»: ответ — общий 500 без внутренних сведений, а в
-    журнале — только класс ошибки. Сообщение ошибки SQLAlchemy содержит текст оператора
-    с параметрами (имя пользователя, идентификатор Telegram) — оно не попадает в журнал."""
-    app = app_for_login_route(make_app_with_unmigrated_database, route)
+    """Сценарий «База недоступна при входе»: база не даёт записать пользователя, а браузер
+    запрашивает токен по подтверждённому запросу с действительными `login_token` и
+    `secret` (заглушка — с действительным телом): ответ — общий 500 без внутренних
+    сведений, а в журнале — только класс ошибки. Сообщение ошибки SQLAlchemy содержит
+    текст оператора с параметрами (имя пользователя, идентификатор Telegram) — оно не
+    попадает в журнал."""
+    app = app_for_login_route(make_app_without_users_table, route)
     telegram_id = unique_telegram_id()
-    path = TELEGRAM_PATH if route == "telegram" else DEV_PATH
+    path = LOGIN_PATHS[route]
     async with running(app):
         with caplog.at_level(logging.DEBUG, logger="app"):
             async with client_of(app, raise_app_exceptions=False) as client:
-                response = await login(client, route, telegram_id=telegram_id, name=NAME)
+                response = await login(app, client, route, telegram_id=telegram_id, name=NAME)
 
     assert response.status_code == 500
     assert response.json() == INTERNAL_SERVER_ERROR_BODY
@@ -135,20 +175,20 @@ async def test_login_fails_with_generic_500_and_logs_only_the_error_class(
 
 @pytest.mark.parametrize("route", LOGIN_ROUTES)
 async def test_server_traceback_of_the_login_failure_hides_the_database_error(
-    make_app_with_unmigrated_database: AppFactory,
+    make_app_without_users_table: AppFactory,
     caplog: pytest.LogCaptureFixture,
     route: str,
 ) -> None:
     """Трейсбек, который ASGI-сервер пишет для необработанного исключения, не содержит
     исходной ошибки SQLAlchemy: она подавлена (`raise … from None`)."""
-    app = app_for_login_route(make_app_with_unmigrated_database, route)
+    app = app_for_login_route(make_app_without_users_table, route)
     telegram_id = unique_telegram_id()
     async with (
         running(app),
         client_of(app, raise_app_exceptions=True) as client,
     ):
         with pytest.raises(UserWriteError) as error:
-            await login(client, route, telegram_id=telegram_id, name=NAME)
+            await login(app, client, route, telegram_id=telegram_id, name=NAME)
 
     failure = error.value
     assert failure.__cause__ is None
@@ -165,6 +205,36 @@ async def test_server_traceback_of_the_login_failure_hides_the_database_error(
     assert "".join(traceback.format_exception(failure)) in log
     for internal in (*LOGIN_INTERNALS, str(telegram_id), "OperationalError"):
         assert internal not in log, internal
+
+
+async def test_failed_token_issue_leaves_the_login_request_approved(
+    make_app_without_users_table: AppFactory,
+) -> None:
+    """Потребление запроса и запись пользователя фиксируются одной транзакцией: сбой базы
+    при записи пользователя откатывает и потребление, поэтому запрос остаётся
+    подтверждённым и невостребованным — повторный опрос снова доходит до записи
+    пользователя (500), а не получает 410, как по израсходованному запросу."""
+    app = app_for_login_route(make_app_without_users_table, "telegram")
+    async with (
+        running(app),
+        client_of(app, raise_app_exceptions=False) as client,
+    ):
+        await wait_bot_ready(app)
+        created = (await create_login_request(client)).json()
+        approved = await approve_login(
+            app,
+            created["login_token"],
+            telegram_id=unique_telegram_id(),
+            first_name=NAME,
+            last_name=LAST_NAME,
+        )
+        failed = await claim_login(client, created["login_token"], created["secret"])
+        again = await claim_login(client, created["login_token"], created["secret"])
+
+    assert approved is ApproveOutcome.APPROVED
+    assert failed.status_code == 500
+    assert again.status_code == 500
+    assert again.json() == INTERNAL_SERVER_ERROR_BODY
 
 
 async def test_me_on_failing_database_logs_no_statement_parameters(

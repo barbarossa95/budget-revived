@@ -1,146 +1,552 @@
+"""Тесты входа через Telegram: запрос на вход, получение токена по запросу, однократность
+выдачи, имя и идентификатор пользователя, отказы (одинаковый 410, 503 без бота, 422) и
+лимит тела."""
+
 import asyncio
 import json
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
 import jwt
 import pytest
+from aiogram import Dispatcher
 from fastapi import FastAPI
+from sqlalchemy import func, select, update
 
 from app.core.config import DEV_JWT_SECRET
 from app.core.request_limits import MAX_REQUEST_BODY_BYTES
+from app.core.tokens import TOKEN_HASH_LENGTH, TOKEN_PATTERN, generate_token, hash_token
+from app.models.base import utc_now
+from app.models.telegram_login_request import (
+    ApproveOutcome,
+    LoginRequest,
+    LoginRequestStatus,
+)
 from app.models.user import MAX_NAME_LENGTH
-from app.schemas.auth import BEARER, INIT_DATA_MAX_LENGTH
-from tests.helpers import Api, count_users
+from app.schemas.auth import BEARER
+from tests.bot import TEST_BOT_USERNAME, wait_bot_ready
+from tests.helpers import Api, app_session, count_users, rendered_log
 from tests.telegram import (
-    OTHER_BOT_TOKEN,
+    IVAN_ID,
+    POLL_PATH,
+    TELEGRAM_PATH,
+    approve_login,
     bearer_headers,
+    claim_login,
     claims_of,
-    field_values,
-    make_init_data,
-    now,
-    remove_fields,
-    replace_field,
-    sign_init_data,
-    tamper_hash,
+    create_login_request,
+    log_in,
     unique_telegram_id,
 )
 
-TELEGRAM_PATH = "/api/auth/telegram"
 ME_PATH = "/api/me"
-UNAUTHORIZED_BODY = {"detail": "Недействительные данные входа Telegram"}
-UNAUTHORIZED_CONTENT = json.dumps(
-    UNAUTHORIZED_BODY, ensure_ascii=False, separators=(",", ":")
-).encode()
 TOKEN_KEYS = {"access_token", "token_type", "expires_in", "user"}
+REQUEST_KEYS = {"login_token", "secret", "deep_link", "expires_in"}
+DEFAULT_TTL_SECONDS = 300
 DEFAULT_EXPIRES_SECONDS = 604800
-DEFAULT_MAX_AGE_SECONDS = 86400
+TOO_LARGE_BODY = {"detail": "Тело запроса превышает 64 КиБ"}
+GONE_BODY = {"detail": "Запрос на вход истёк или неизвестен"}
+UNAVAILABLE_BODY = {"detail": "Вход через Telegram недоступен"}
 JSON_HEADERS = {"Content-Type": "application/json"}
+HEX_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
-async def log_in(client: httpx.AsyncClient, **init_data: Any) -> httpx.Response:
-    """Вход с подписанными данными; по умолчанию новый пользователь и `auth_date` — сейчас."""
-    init_data.setdefault("telegram_id", unique_telegram_id())
-    init_data.setdefault("auth_date", now())
-    return await client.post(TELEGRAM_PATH, json={"init_data": make_init_data(**init_data)})
+async def count_requests(app: FastAPI) -> int:
+    """Число запросов на вход в базе приложения."""
+    async with app_session(app) as session:
+        statement = select(func.count()).select_from(LoginRequest)
+        return (await session.execute(statement)).scalar_one()
 
 
-# --- Действительный вход ---
+async def stored_values(app: FastAPI, token: str) -> dict[str, object] | None:
+    """Значения всех колонок строки запроса по открытому токену; `None` — строки нет."""
+    async with app_session(app) as session:
+        statement = select(LoginRequest).where(LoginRequest.token_hash == hash_token(token))
+        row = (await session.execute(statement)).scalars().first()
+        if row is None:
+            return None
+        return {column.name: getattr(row, column.name) for column in LoginRequest.__table__.columns}
 
 
-async def test_login_returns_token_and_user_without_authorization(
-    client: httpx.AsyncClient,
+async def expire_request(app: FastAPI, token: str) -> None:
+    """Двигает срок действия запроса в прошлое — как будто время вышло."""
+    async with app_session(app) as session:
+        statement = (
+            update(LoginRequest)
+            .where(LoginRequest.token_hash == hash_token(token))
+            .values(expires_at=utc_now() - timedelta(seconds=1))
+        )
+        await session.execute(statement)
+        await session.commit()
+
+
+async def approve_for(app: FastAPI, token: str, telegram_id: int = IVAN_ID) -> None:
+    """Подтверждает запрос аккаунтом и проверяет исход."""
+    outcome = await approve_login(app, token, telegram_id=telegram_id)
+    assert outcome is ApproveOutcome.APPROVED
+
+
+async def claim(client: httpx.AsyncClient, created: dict[str, Any]) -> httpx.Response:
+    """Опрос по данным ответа создания запроса."""
+    return await claim_login(client, created["login_token"], created["secret"])
+
+
+def padded_body(path: str, total_bytes: int) -> bytes:
+    """JSON-тело ровно `total_bytes` байт: у опроса — действительные токен и секрет
+    и поле-заполнитель, у создания — только заполнитель (это тело маршрут не читает)."""
+    body: dict[str, Any] = (
+        {"login_token": "t" * 43, "secret": "s" * 43} if path == POLL_PATH else {}
+    )
+    overhead = len(json.dumps({**body, "padding": ""}, separators=(",", ":")).encode())
+    body["padding"] = "x" * (total_bytes - overhead)
+    encoded = json.dumps(body, separators=(",", ":")).encode()
+    assert len(encoded) == total_bytes
+    return encoded
+
+
+# --- Запрос на вход ---
+
+
+async def test_login_request_returns_tokens_and_link_without_authorization(
+    bot_api: None, api: Api
 ) -> None:
-    """Сценарии «Действительные данные» и «Эндпоинт доступен без токена»."""
-    telegram_id = unique_telegram_id()
+    """Сценарии «Создание запроса», «Запросы не повторяются» и «Открытых значений в базе
+    нет»: статус 200 без `WWW-Authenticate`, токен и секрет — разные строки по шаблону,
+    ссылка ведёт к боту с токеном запроса, в базе — только дайджесты."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        first = await create_login_request(client)
+        second = await create_login_request(client)
+        values = await stored_values(app, first.json()["login_token"])
 
-    response = await log_in(client, telegram_id=telegram_id, first_name="Иван", last_name="Петров")
+    for response in (first, second):
+        assert response.status_code == 200
+        assert "www-authenticate" not in response.headers
+        body = response.json()
+        assert set(body) == REQUEST_KEYS
+        assert re.fullmatch(TOKEN_PATTERN, body["login_token"])
+        assert re.fullmatch(TOKEN_PATTERN, body["secret"])
+        assert body["login_token"] != body["secret"]
+        assert body["deep_link"] == (
+            f"https://t.me/{TEST_BOT_USERNAME}?start={body['login_token']}"
+        )
+        assert isinstance(body["expires_in"], int) and body["expires_in"] > 0
+    assert first.json()["login_token"] != second.json()["login_token"]
+    assert first.json()["secret"] != second.json()["secret"]
+
+    token, secret = first.json()["login_token"], first.json()["secret"]
+    assert values is not None
+    for column, value in values.items():
+        assert token not in str(value), column
+        assert secret not in str(value), column
+    assert values["token_hash"] == hash_token(token)
+    assert values["secret_hash"] == hash_token(secret)
+    for column in ("token_hash", "secret_hash"):
+        assert HEX_DIGEST.fullmatch(str(values[column]))
+        assert len(str(values[column])) == TOKEN_HASH_LENGTH
+    assert values["status"] == LoginRequestStatus.PENDING
+
+
+async def test_twenty_five_requests_give_fifty_distinct_values(bot_api: None, api: Api) -> None:
+    """Сценарий «Формат и уникальность»: 25 запросов — 50 различных значений по шаблону."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        bodies = [(await create_login_request(client)).json() for _ in range(25)]
+
+    values = [value for body in bodies for value in (body["login_token"], body["secret"])]
+    assert all(re.fullmatch(TOKEN_PATTERN, value) for value in values)
+    assert len(set(values)) == len(values) == 50
+
+
+async def test_stray_authorization_header_does_not_interfere(bot_api: None, api: Api) -> None:
+    """Вход публичный: посторонний заголовок `Authorization` не мешает и не требуется."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        response = await client.post(TELEGRAM_PATH, headers={"Authorization": "Bearer not-a-token"})
 
     assert response.status_code == 200
     assert "www-authenticate" not in response.headers
-    body = response.json()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [({}, DEFAULT_TTL_SECONDS), ({"telegram_login_request_ttl_seconds": 60}, 60)],
+    ids=["default", "configured"],
+)
+async def test_request_lifetime_follows_settings(
+    bot_api: None, api: Api, overrides: dict[str, Any], expected: int
+) -> None:
+    """Сценарии «Срок по умолчанию» и «Срок настраивается»: `expires_in` равен настрою, а срок
+    строки запроса отсчитан от момента создания."""
+    async with api(telegram_bot_updates="polling", **overrides) as (app, client):
+        await wait_bot_ready(app)
+        response = await create_login_request(client)
+        values = await stored_values(app, response.json()["login_token"])
+
+    assert response.status_code == 200
+    assert response.json()["expires_in"] == expected
+    assert values is not None
+    created_at, expires_at = values["created_at"], values["expires_at"]
+    assert isinstance(created_at, datetime) and isinstance(expires_at, datetime)
+    assert expires_at - created_at == timedelta(seconds=expected)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"telegram_bot_updates": "off"}, {"telegram_bot_token": None}],
+    ids=["updates-off", "no-bot-token"],
+)
+async def test_login_unavailable_without_a_polling_bot(api: Api, overrides: dict[str, Any]) -> None:
+    """Сценарии «Бот не принимает сообщения» и «Токен бота не настроен вне prod»: 503
+    с проектным телом; запрос не создан, токен не выдан."""
+    async with api(**overrides) as (app, client):
+        before = await count_requests(app)
+        response = await create_login_request(client)
+        after = await count_requests(app)
+
+    assert response.status_code == 503
+    assert response.json() == UNAVAILABLE_BODY
+    assert "www-authenticate" not in response.headers
+    assert after == before
+
+
+async def test_login_unavailable_when_polling_stopped_with_error(
+    bot_api: None, api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Сценарий «Остановлен после ошибки»: задача опроса завершилась ошибкой — вход
+    отвечает 503, запрос не создаётся."""
+
+    async def broken(self: Dispatcher, *bots: Any, **kwargs: Any) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(Dispatcher, "start_polling", broken)
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await asyncio.sleep(0.05)
+        runtime = app.state.bot_runtime
+        assert runtime.ready is False
+        before = await count_requests(app)
+        response = await create_login_request(client)
+        after = await count_requests(app)
+
+    assert response.status_code == 503
+    assert response.json() == UNAVAILABLE_BODY
+    assert after == before
+
+
+# --- Получение токена по запросу ---
+
+
+async def test_poll_waits_for_confirmation_then_issues_token(bot_api: None, api: Api) -> None:
+    """Сценарии «Ожидание подтверждения» и «Подтверждён»: 202 с `pending`, пока бот не
+    подтвердил; после — 200 с токеном, пригодным для `GET /api/me`."""
+    telegram_id = unique_telegram_id()
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        created = (await create_login_request(client)).json()
+        pending = await claim(client, created)
+        users_before = await count_users(app, telegram_id)
+        await approve_for(app, created["login_token"], telegram_id)
+        confirmed = await claim(client, created)
+        me = await client.get(ME_PATH, headers=bearer_headers(confirmed.json()["access_token"]))
+
+    assert pending.status_code == 202
+    assert pending.json() == {"status": "pending"}
+    assert "www-authenticate" not in pending.headers
+    assert users_before == 0
+    assert confirmed.status_code == 200
+    assert "www-authenticate" not in confirmed.headers
+    body = confirmed.json()
     assert set(body) == TOKEN_KEYS
     assert body["token_type"] == BEARER
-    assert isinstance(body["access_token"], str)
-    assert body["access_token"]
-    assert body["expires_in"] == DEFAULT_EXPIRES_SECONDS
-    assert set(body["user"]) == {"id", "name", "telegram_id"}
-    # Сценарий «Первый вход»: имя из `first_name` и `last_name`, `id` — строка UUID.
-    assert body["user"]["name"] == "Иван Петров"
+    assert isinstance(body["access_token"], str) and body["access_token"]
+    assert isinstance(body["expires_in"], int) and body["expires_in"] > 0
     assert body["user"]["telegram_id"] == telegram_id
-    assert uuid.UUID(body["user"]["id"])
-    # Вход публичный: посторонний заголовок `Authorization` не мешает и не требуется.
-    again = await client.post(
-        TELEGRAM_PATH,
-        json={"init_data": make_init_data(telegram_id=telegram_id, auth_date=now())},
-        headers={"Authorization": "Bearer not-a-token"},
-    )
-    assert again.status_code == 200
-    assert "www-authenticate" not in again.headers
-
-
-async def test_login_without_last_name_uses_first_name_only(client: httpx.AsyncClient) -> None:
-    """Сценарий «Нет фамилии»."""
-    response = await log_in(client, first_name="Иван")
-
-    assert response.status_code == 200
-    assert response.json()["user"]["name"] == "Иван"
-
-
-async def test_long_name_is_truncated_to_column_width(
-    client: httpx.AsyncClient,
-) -> None:
-    """Сценарий «Длинное имя»: имя из данных Telegram длиннее 255 символов усекается
-    до 255 — по кодовым точкам (кириллица занимает два байта в UTF-8); ответ входа и
-    `GET /api/me` показывают одно и то же усечённое имя."""
-    telegram_id = unique_telegram_id()
-    first_name, last_name = "Я" * 200, "ю" * 200
-
-    response = await log_in(
-        client, telegram_id=telegram_id, first_name=first_name, last_name=last_name
-    )
-    expected_name = f"{first_name} {last_name}"[:MAX_NAME_LENGTH]
-
-    assert response.status_code == 200
-    assert response.json()["user"]["name"] == expected_name
-    assert len(expected_name) == MAX_NAME_LENGTH
-    me = await client.get(ME_PATH, headers=bearer_headers(response.json()["access_token"]))
+    assert body["user"]["name"] == "Иван Петров"
+    uuid.UUID(body["user"]["id"])
     assert me.status_code == 200
-    assert me.json()["name"] == expected_name
+    assert me.json() == body["user"]
+
+
+async def test_poll_ignores_stray_authorization_header(bot_api: None, api: Api) -> None:
+    """Сценарий «Доступен без токена доступа»: посторонний `Authorization` не мешает."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        created = (await create_login_request(client)).json()
+        plain = await claim(client, created)
+        stray = await client.post(
+            POLL_PATH,
+            json={"login_token": created["login_token"], "secret": created["secret"]},
+            headers={"Authorization": "Bearer not-a-token"},
+        )
+
+    assert plain.status_code == stray.status_code == 202
+    assert stray.json() == plain.json()
+    assert "www-authenticate" not in stray.headers
+
+
+async def test_token_is_issued_once_per_request(bot_api: None, api: Api) -> None:
+    """Сценарий «Повторный запрос»: после выдачи токена запрос использован — 410, нового
+    токена нет."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        created = (await create_login_request(client)).json()
+        await approve_for(app, created["login_token"])
+        first = await claim(client, created)
+        again = await claim(client, created)
+        values = await stored_values(app, created["login_token"])
+
+    assert first.status_code == 200
+    assert again.status_code == 410
+    assert again.json() == GONE_BODY
+    assert "access_token" not in again.text
+    assert values is not None
+    assert values["status"] == LoginRequestStatus.USED
+
+
+async def test_wrong_secret_is_gone_and_request_stays_approved(bot_api: None, api: Api) -> None:
+    """Сценарий «Неверный секрет»: 410, токен не выдан, запрос остаётся подтверждённым."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        created = (await create_login_request(client)).json()
+        await approve_for(app, created["login_token"])
+        response = await claim_login(client, created["login_token"], generate_token())
+        values = await stored_values(app, created["login_token"])
+
+    assert response.status_code == 410
+    assert response.json() == GONE_BODY
+    assert values is not None
+    assert (values["status"], values["used_at"]) == (LoginRequestStatus.APPROVED, None)
+
+
+@pytest.mark.parametrize("approved", [False, True], ids=["pending", "approved"])
+async def test_unknown_token_gets_the_same_gone_response(
+    bot_api: None, api: Api, approved: bool
+) -> None:
+    """Сценарии «Неизвестный токен», «Разные причины — одинаковый ответ» и «Токены в
+    отказе»: тело 410 побайтно то же, что при неверном секрете ожидающего и подтверждённого
+    запроса, и без токенов — по ответу нельзя узнать, существует ли запрос."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        created = (await create_login_request(client)).json()
+        if approved:
+            await approve_for(app, created["login_token"])
+        wrong_secret = await claim_login(client, created["login_token"], generate_token())
+        unknown = await claim_login(client, generate_token(), created["secret"])
+
+    assert unknown.status_code == wrong_secret.status_code == 410
+    assert unknown.content == wrong_secret.content
+    assert unknown.json() == GONE_BODY
+    for value in (created["login_token"], created["secret"]):
+        assert value not in unknown.text
+    assert "www-authenticate" not in unknown.headers
+
+
+async def test_expired_request_gives_no_token(bot_api: None, api: Api) -> None:
+    """Сценарий «Истёкший запрос не отдаёт токен»: подтверждённый до истечения запрос после
+    истечения срока отвечает 410, пользователь не создан."""
+    telegram_id = unique_telegram_id()
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        created = (await create_login_request(client)).json()
+        await approve_for(app, created["login_token"], telegram_id)
+        await expire_request(app, created["login_token"])
+        response = await claim(client, created)
+        users = await count_users(app, telegram_id)
+
+    assert response.status_code == 410
+    assert response.json() == GONE_BODY
+    assert users == 0
+
+
+async def test_parallel_claims_of_one_request_issue_one_token(bot_api: None, api: Api) -> None:
+    """Сценарий «Параллельные запросы»: десять одновременных опросов по подтверждённому
+    запросу — ровно один 200, остальные 410; выдан один токен, пользователь создан один."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        telegram_id = unique_telegram_id()
+        created = (await create_login_request(client)).json()
+        await approve_for(app, created["login_token"], telegram_id)
+        responses = await asyncio.gather(*(claim(client, created) for _ in range(10)))
+        users = await count_users(app, telegram_id)
+
+    assert sorted(response.status_code for response in responses) == [200, *([410] * 9)]
+    assert len([response for response in responses if response.status_code == 200]) == 1
+    assert users == 1
+
+
+def unusable_poll_bodies() -> list[tuple[str, dict[str, Any]]]:
+    """Тела опроса, не проходящие схему: имя случая → аргументы `client.post`."""
+    return [
+        ("empty-object", {"json": {}}),
+        ("short-token", {"json": {"login_token": "t" * 42, "secret": "s" * 43}}),
+        ("long-secret", {"json": {"login_token": "t" * 43, "secret": "s" * 44}}),
+        ("foreign-character", {"json": {"login_token": "t" * 42 + "!", "secret": "s" * 43}}),
+        ("trailing-newline", {"json": {"login_token": "t" * 43 + "\n", "secret": "s" * 43}}),
+        ("not-strings", {"json": {"login_token": 1, "secret": 2}}),
+        ("body-not-an-object", {"json": ["t" * 43]}),
+        ("not-json", {"content": b"login_token=t", "headers": JSON_HEADERS}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("case", "kwargs"),
+    unusable_poll_bodies(),
+    ids=[case for case, _ in unusable_poll_bodies()],
+)
+async def test_unusable_poll_body_gets_422(
+    bot_api: None, api: Api, case: str, kwargs: dict[str, Any]
+) -> None:
+    """Сценарии «Поле отсутствует», «Неверный формат токена», «Тело — не JSON» и прочие
+    несоответствия схеме: стандартная форма ошибок валидации FastAPI."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        response = await client.post(POLL_PATH, **kwargs)
+
+    assert response.status_code == 422, case
+    assert isinstance(response.json()["detail"], list)
+    assert "www-authenticate" not in response.headers
+
+
+# --- Лимит тела ---
+
+
+async def test_body_over_limit_gets_413(bot_api: None, api: Api) -> None:
+    """Сценарий «Тело больше лимита»: 64 КиБ + 1 байт с `Content-Length` → 413 с проектным
+    телом на обоих маршрутах входа."""
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b"x" * (MAX_REQUEST_BODY_BYTES + 1)
+
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        oversize = b"x" * (MAX_REQUEST_BODY_BYTES + 1)
+        responses = [
+            await client.post(TELEGRAM_PATH, content=oversize, headers=JSON_HEADERS),
+            await client.post(POLL_PATH, content=oversize, headers=JSON_HEADERS),
+            # Потоковое тело читает только маршрут с телом: создание его не читает и
+            # отвечает как запросу без тела.
+            await client.post(TELEGRAM_PATH, content=chunks(), headers=JSON_HEADERS),
+            await client.post(POLL_PATH, content=chunks(), headers=JSON_HEADERS),
+        ]
+
+    assert [response.status_code for response in responses] == [413, 413, 200, 413]
+    for response in (responses[0], responses[1], responses[3]):
+        assert response.json() == TOO_LARGE_BODY
+    assert set(responses[2].json()) == REQUEST_KEYS
+
+
+async def test_body_exactly_at_limit_is_not_too_large(bot_api: None, api: Api) -> None:
+    """Сценарий «Тело в пределах лимита»: ровно 64 КиБ обрабатывается обычным порядком —
+    не 413 (создание игнорирует тело, опрос работает с ним)."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        created = await client.post(
+            TELEGRAM_PATH,
+            content=padded_body(TELEGRAM_PATH, MAX_REQUEST_BODY_BYTES),
+            headers=JSON_HEADERS,
+        )
+        poll = await client.post(
+            POLL_PATH, content=padded_body(POLL_PATH, MAX_REQUEST_BODY_BYTES), headers=JSON_HEADERS
+        )
+
+    assert created.status_code == 200
+    assert poll.status_code == 410  # токены из заполнителя неизвестны — обычный отказ
+
+
+# --- Пользователь ---
+
+
+@pytest.mark.parametrize(
+    ("first_name", "last_name", "expected"),
+    [
+        ("Иван", "Петров", "Иван Петров"),
+        ("Иван", None, "Иван"),
+        ("Я" * 200, "ю" * 200, ("Я" * 200 + " " + "ю" * 200)[:MAX_NAME_LENGTH]),
+    ],
+    ids=["first-login", "no-last-name", "long-name"],
+)
+async def test_first_login_creates_user_with_display_name(
+    bot_api: None,
+    api: Api,
+    first_name: str,
+    last_name: str | None,
+    expected: str,
+) -> None:
+    """Сценарии «Первый вход», «Нет фамилии» и «Длинное имя»: пользователь создаётся с именем
+    отправителя `/start`; длинное имя усечено до 255 кодовых точек — в ответе и в `/api/me`."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        telegram_id = unique_telegram_id()
+        response = await log_in(
+            app, client, telegram_id=telegram_id, first_name=first_name, last_name=last_name
+        )
+        assert response.status_code == 200
+        body = response.json()
+        me = await client.get(ME_PATH, headers=bearer_headers(body["access_token"]))
+        users = await count_users(app, telegram_id)
+
+    assert set(body) == TOKEN_KEYS
+    assert body["user"]["telegram_id"] == telegram_id
+    assert body["user"]["name"] == expected
+    uuid.UUID(body["user"]["id"])
+    assert me.status_code == 200
+    assert me.json()["name"] == expected
+    assert users == 1
 
 
 @pytest.mark.parametrize("telegram_id", [2**32, 2**32 + 12345, 2**52 - 1])
-async def test_large_telegram_id_is_kept_exactly(
-    client: httpx.AsyncClient, telegram_id: int
-) -> None:
+async def test_large_telegram_id_is_kept_exactly(bot_api: None, api: Api, telegram_id: int) -> None:
     """Сценарий «Большой идентификатор»: `telegram_id` больше 2^32 возвращается тем же числом."""
-    response = await log_in(client, telegram_id=telegram_id)
+    async with api(telegram_bot_updates="polling") as (app, client):
+        response = await log_in(app, client, telegram_id=telegram_id)
 
     assert response.status_code == 200
     assert response.json()["user"]["telegram_id"] == telegram_id
 
 
-async def test_me_returns_the_user_of_the_login_response(client: httpx.AsyncClient) -> None:
-    """Сценарий «Действительный токен» требования о текущем пользователе."""
-    login = await log_in(client, first_name="Иван", last_name="Петров")
-    token = login.json()["access_token"]
+async def test_repeated_login_updates_name_and_keeps_id(bot_api: None, api: Api) -> None:
+    """Сценарий «Имя изменилось в Telegram»: тот же `id`, новое имя, один пользователь."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        telegram_id = unique_telegram_id()
+        first = await log_in(app, client, telegram_id=telegram_id, last_name="Петров")
+        second = await log_in(app, client, telegram_id=telegram_id, last_name="Сидоров")
+        users = await count_users(app, telegram_id)
 
-    response = await client.get(ME_PATH, headers=bearer_headers(token))
+    assert second.json()["user"]["id"] == first.json()["user"]["id"]
+    assert second.json()["user"]["name"] == "Иван Сидоров"
+    assert users == 1
 
-    assert response.status_code == 200
-    assert response.json() == login.json()["user"]
+
+async def test_parallel_first_logins_create_a_single_user(bot_api: None, api: Api) -> None:
+    """Сценарий «Параллельные входы»: двенадцать разных запросов, подтверждённых одним новым
+    `telegram_id`, получают токен параллельно — все 200 с одним `user.id`, в базе один
+    пользователь."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        telegram_id = unique_telegram_id()
+        created = [(await create_login_request(client)).json() for _ in range(12)]
+        for request in created:
+            await approve_for(app, request["login_token"], telegram_id)
+        responses = await asyncio.gather(*(claim(client, request) for request in created))
+        users = await count_users(app, telegram_id)
+
+    assert [response.status_code for response in responses] == [200] * 12
+    assert len({response.json()["user"]["id"] for response in responses}) == 1
+    assert users == 1
 
 
-async def test_without_jwt_secret_tokens_are_signed_with_development_key(
-    api: Api,
-) -> None:
+# --- Токен доступа ---
+
+
+async def test_without_jwt_secret_tokens_are_signed_with_development_key(api: Api) -> None:
     """Сценарий «dev без секрета»: без `JWT_SECRET` и без токена бота токены подписываются
     встроенным ключом разработки и принимаются защищённым маршрутом. Выдать такой токен
-    может только заглушка входа: без токена бота вход через Telegram закрыт, а с токеном
-    бота сервис без секрета не запускается (см. tests/test_config.py)."""
+    может только заглушка входа: вход через Telegram закрыт (503), а с токеном бота сервис
+    без секрета не запускается (см. tests/test_config.py)."""
     async with api(
         app_env="dev", dev_auth_enabled=True, jwt_secret=None, telegram_bot_token=None
     ) as (_, client):
@@ -152,15 +558,20 @@ async def test_without_jwt_secret_tokens_are_signed_with_development_key(
         assert claims_of(token, DEV_JWT_SECRET)["sub"] == login.json()["user"]["id"]
         with pytest.raises(jwt.InvalidSignatureError):
             claims_of(token)
-        assert (await client.get(ME_PATH, headers=bearer_headers(token))).status_code == 200
+        me = await client.get(ME_PATH, headers=bearer_headers(token))
+
+    assert me.status_code == 200
 
 
-async def test_token_claims_follow_settings(api: Api) -> None:
+async def test_token_claims_follow_settings(bot_api: None, api: Api) -> None:
     """Сценарии «Утверждения токена» и «Срок действия настраивается»: токен проверяется
     секретом сервиса, `sub` равен `user.id`, `exp − iat` равен `expires_in`."""
     for expires_seconds in (DEFAULT_EXPIRES_SECONDS, 3600):
-        async with api(jwt_expires_seconds=expires_seconds) as (_, client):
-            body = (await log_in(client)).json()
+        async with api(telegram_bot_updates="polling", jwt_expires_seconds=expires_seconds) as (
+            app,
+            client,
+        ):
+            body = (await log_in(app, client)).json()
             claims = claims_of(body["access_token"])
 
             assert jwt.get_unverified_header(body["access_token"])["alg"] == "HS256"
@@ -168,263 +579,21 @@ async def test_token_claims_follow_settings(api: Api) -> None:
             assert claims["exp"] - claims["iat"] == body["expires_in"] == expires_seconds
 
 
-# --- Повторный и одновременный вход ---
+# --- Журнал ---
 
 
-async def test_repeated_login_updates_name_and_keeps_id(
-    app: FastAPI, client: httpx.AsyncClient
+async def test_request_values_never_reach_the_log(
+    bot_api: None, api: Api, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Сценарий «Имя изменилось в Telegram»: тот же `id`, новое имя, один пользователь."""
-    telegram_id = unique_telegram_id()
-    first = await log_in(client, telegram_id=telegram_id, first_name="Иван", last_name="Петров")
-    second = await log_in(client, telegram_id=telegram_id, first_name="Иван", last_name="Сидоров")
+    """Значения запроса на вход не попадают в журнал маршрутов — ни при создании, ни при
+    отказах опроса."""
+    async with api(telegram_bot_updates="polling") as (app, client):
+        await wait_bot_ready(app)
+        with caplog.at_level(logging.DEBUG, logger="app"):
+            created = (await create_login_request(client)).json()
+            await claim_login(client, created["login_token"], generate_token())
+            await claim_login(client, generate_token(), created["secret"])
+        log = rendered_log(caplog)
 
-    assert second.json()["user"]["id"] == first.json()["user"]["id"]
-    assert second.json()["user"]["name"] == "Иван Сидоров"
-    assert await count_users(app, telegram_id) == 1
-
-
-async def test_parallel_first_logins_create_a_single_user(
-    app: FastAPI, client: httpx.AsyncClient
-) -> None:
-    """Сценарий «Параллельные входы»: все ответы 200 с одним `user.id`, в базе одна строка."""
-    telegram_id = unique_telegram_id()
-
-    responses = await asyncio.gather(
-        *(log_in(client, telegram_id=telegram_id, first_name=f"Имя {index}") for index in range(12))
-    )
-
-    assert [response.status_code for response in responses] == [200] * 12
-    assert len({response.json()["user"]["id"] for response in responses}) == 1
-    assert await count_users(app, telegram_id) == 1
-
-
-# --- Отклонённые данные ---
-
-
-def rejected_init_data() -> dict[str, str]:
-    """Подписанные данные, которые вход обязан отклонить: имя случая → `init_data`."""
-    telegram_id = unique_telegram_id()
-    fresh = make_init_data(telegram_id=telegram_id, auth_date=now())
-    (user,) = field_values(fresh, "user")
-    query_id = field_values(fresh, "query_id")[0]
-    return {
-        "tampered-hash": tamper_hash(fresh),
-        "changed-field": replace_field(fresh, "auth_date", str(now() + 1)),
-        "changed-user": replace_field(fresh, "user", '{"id":1,"first_name":"Самозванец"}'),
-        "missing-hash": remove_fields(fresh, "hash"),
-        "another-bot": make_init_data(
-            telegram_id=telegram_id, auth_date=now(), bot_token=OTHER_BOT_TOKEN
-        ),
-        f"stale-{DEFAULT_MAX_AGE_SECONDS}": make_init_data(
-            telegram_id=telegram_id, auth_date=now() - DEFAULT_MAX_AGE_SECONDS - 1
-        ),
-        "missing-auth-date": sign_init_data({"query_id": query_id, "user": user}),
-        # Цифр больше, чем в Unix-времени (13): преобразование такой строки в целое
-        # ограничено в Python 4300 цифрами и без проверки давало 500.
-        "overlong-auth-date": make_init_data(
-            telegram_id=telegram_id, auth_date=now(), extra_fields={"auth_date": "9" * 5000}
-        ),
-        "missing-user": sign_init_data({"query_id": query_id, "auth_date": str(now())}),
-        "user-not-json": make_init_data(telegram_id=telegram_id, auth_date=now(), user="not json"),
-        "user-without-id": make_init_data(
-            telegram_id=telegram_id, auth_date=now(), user='{"first_name":"Иван"}'
-        ),
-        "user-id-is-string": make_init_data(
-            telegram_id=telegram_id, auth_date=now(), user='{"id":"123","first_name":"Иван"}'
-        ),
-        "user-id-is-bool": make_init_data(
-            telegram_id=telegram_id, auth_date=now(), user='{"id":true,"first_name":"Иван"}'
-        ),
-    }
-
-
-# Набор собирается один раз — при импорте модуля: им пользуются и параметризация, и тесты.
-REJECTED_INIT_DATA = rejected_init_data()
-
-
-@pytest.mark.parametrize("case", REJECTED_INIT_DATA)
-async def test_unsuitable_data_is_rejected_with_401(client: httpx.AsyncClient, case: str) -> None:
-    """Сценарии «Подделанный hash», «Изменено поле при прежнем hash», «hash отсутствует»,
-    «Данные подписаны токеном другого бота», «Данные устарели», «auth_date отсутствует»,
-    «auth_date непригоден», «user отсутствует», «user не является JSON-объектом»,
-    «id пользователя непригоден»."""
-    init_data = REJECTED_INIT_DATA[case]
-
-    response = await client.post(TELEGRAM_PATH, json={"init_data": init_data})
-
-    assert response.status_code == 401, case
-    assert response.json() == UNAUTHORIZED_BODY, case
-    assert response.content == UNAUTHORIZED_CONTENT, case
-    assert "www-authenticate" not in response.headers, case
-
-
-async def test_all_refusals_have_byte_identical_bodies(client: httpx.AsyncClient) -> None:
-    """Сценарий «Разные причины — одинаковый ответ»."""
-    responses = [
-        await client.post(TELEGRAM_PATH, json={"init_data": init_data})
-        for init_data in REJECTED_INIT_DATA.values()
-    ]
-
-    assert {response.content for response in responses} == {UNAUTHORIZED_CONTENT}
-
-
-async def test_rejected_data_creates_no_user(app: FastAPI, client: httpx.AsyncClient) -> None:
-    """Отказ ничего не пишет в базу: пользователь появляется только после проверки подписи."""
-    telegram_id = unique_telegram_id()
-    forged = make_init_data(telegram_id=telegram_id, auth_date=now(), bot_token=OTHER_BOT_TOKEN)
-
-    response = await client.post(TELEGRAM_PATH, json={"init_data": forged})
-
-    assert response.status_code == 401
-    assert await count_users(app, telegram_id) == 0
-
-
-async def test_stale_data_depends_on_configured_age_limit(api: Api) -> None:
-    """Сценарий «Предел настраивается»: данные старше 300 секунд отклоняются с пределом
-    300 секунд и принимаются с пределом по умолчанию."""
-    auth_date = now() - 301
-
-    async with api(telegram_init_data_max_age_seconds=300) as (_, client):
-        response = await log_in(client, auth_date=auth_date)
-        assert response.status_code == 401
-        assert response.json() == UNAUTHORIZED_BODY
-
-    async with api() as (_, client):
-        response = await log_in(client, auth_date=auth_date)
-        assert response.status_code == 200
-
-
-async def test_login_is_closed_without_bot_token(api: Api) -> None:
-    """Сценарий «Токен бота не настроен вне prod»: верные данные отклоняются, токен не выдаётся."""
-    async with api(telegram_bot_token=None) as (app, client):
-        telegram_id = unique_telegram_id()
-
-        response = await log_in(client, telegram_id=telegram_id)
-
-        assert response.status_code == 401
-        assert response.json() == UNAUTHORIZED_BODY
-        assert await count_users(app, telegram_id) == 0
-
-
-async def test_rejection_is_logged_with_reason_code_only(
-    client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Отказ данных — одна строка INFO с кодом причины; отсутствие токена бота — ERROR."""
-    with caplog.at_level(logging.INFO, logger="app.api.auth"):
-        await client.post(TELEGRAM_PATH, json={"init_data": REJECTED_INIT_DATA["tampered-hash"]})
-        await client.post(
-            TELEGRAM_PATH, json={"init_data": REJECTED_INIT_DATA["overlong-auth-date"]}
-        )
-
-    records = [record for record in caplog.records if record.name == "app.api.auth"]
-    assert [record.levelno for record in records] == [logging.INFO, logging.INFO]
-    assert [record.getMessage() for record in records] == [
-        "Данные входа Telegram отклонены: invalid_signature",
-        "Данные входа Telegram отклонены: invalid_auth_date",
-    ]
-
-
-async def test_missing_bot_token_is_logged_as_error(
-    api: Api, caplog: pytest.LogCaptureFixture
-) -> None:
-    async with api(telegram_bot_token=None) as (_, client):
-        with caplog.at_level(logging.INFO, logger="app.api.auth"):
-            await log_in(client)
-
-    records = [record for record in caplog.records if record.name == "app.api.auth"]
-    assert [record.levelno for record in records] == [logging.ERROR]
-    assert "TELEGRAM_BOT_TOKEN не задан" in records[0].getMessage()
-
-
-# --- Синтаксически неверное тело ---
-
-
-def echo_body(total_bytes: int) -> bytes:
-    """JSON `{"init_data": "…"}` ровно `total_bytes` байт."""
-    overhead = len(b'{"init_data":""}')
-    body = json.dumps({"init_data": "x" * (total_bytes - overhead)}, separators=(",", ":"))
-    assert len(body.encode()) == total_bytes
-    return body.encode()
-
-
-UNUSABLE_BODIES: list[tuple[str, dict[str, Any]]] = [
-    ("missing-init-data", {"json": {}}),
-    ("empty-init-data", {"json": {"init_data": ""}}),
-    ("too-long-init-data", {"json": {"init_data": "x" * (INIT_DATA_MAX_LENGTH + 1)}}),
-    ("init-data-not-a-string", {"json": {"init_data": 123}}),
-    ("body-not-an-object", {"json": ["user=%7B%7D"]}),
-    ("not-json", {"content": b"user=%7B%7D", "headers": {"Content-Type": "application/json"}}),
-    (
-        "foreign-content-type",
-        {"content": b'{"init_data": "user=%7B%7D"}', "headers": {"Content-Type": "text/plain"}},
-    ),
-]
-
-
-@pytest.mark.parametrize(
-    ("case", "kwargs"), UNUSABLE_BODIES, ids=[case for case, _ in UNUSABLE_BODIES]
-)
-async def test_unusable_body_gets_422(
-    client: httpx.AsyncClient, case: str, kwargs: dict[str, Any]
-) -> None:
-    """Сценарии «Поле init_data отсутствует», «init_data слишком длинная», «Тело — не JSON»
-    и остальные несоответствия схеме: стандартная форма ошибок валидации FastAPI."""
-    response = await client.post(TELEGRAM_PATH, **kwargs)
-
-    assert response.status_code == 422, case
-    assert isinstance(response.json()["detail"], list), case
-    assert "www-authenticate" not in response.headers, case
-
-
-async def test_init_data_at_length_limit_is_accepted(client: httpx.AsyncClient) -> None:
-    """`init_data` ровно 8192 символов с верной подписью проходит проверку схемы."""
-    telegram_id = unique_telegram_id()
-
-    def padded(padding_length: int) -> str:
-        return make_init_data(
-            telegram_id=telegram_id,
-            first_name="Иван",
-            last_name="Петров",
-            auth_date=now(),
-            extra_fields={"signature": "s" * padding_length},
-        )
-
-    init_data = padded(INIT_DATA_MAX_LENGTH - len(padded(0)))
-
-    assert len(init_data) == INIT_DATA_MAX_LENGTH
-    response = await client.post(TELEGRAM_PATH, json={"init_data": init_data})
-    assert response.status_code == 200
-    assert response.json()["user"]["name"] == "Иван Петров"
-    assert response.json()["user"]["telegram_id"] == telegram_id
-
-
-# --- Лимит тела ---
-
-
-@pytest.mark.parametrize("streamed", [False, True], ids=["content-length", "streamed"])
-async def test_body_over_limit_gets_413_before_validation(
-    client: httpx.AsyncClient, streamed: bool
-) -> None:
-    """Сценарий «Тело больше лимита»: 64 КиБ + 1 байт → 413 с проектной формой ошибки."""
-
-    async def chunks() -> AsyncIterator[bytes]:
-        yield echo_body(MAX_REQUEST_BODY_BYTES + 1)
-
-    content: Any = chunks() if streamed else echo_body(MAX_REQUEST_BODY_BYTES + 1)
-    response = await client.post(TELEGRAM_PATH, content=content, headers=JSON_HEADERS)
-
-    # Потоковый путь действительно без `Content-Length`: размер тела заранее не известен.
-    assert ("content-length" in response.request.headers) is not streamed
-    assert response.status_code == 413
-    assert response.json() == {"detail": "Тело запроса превышает 64 КиБ"}
-
-
-async def test_body_exactly_at_limit_is_not_too_large(client: httpx.AsyncClient) -> None:
-    """Сценарий «Тело в пределах лимита»: ровно 64 КиБ обрабатывается обычным порядком —
-    здесь отклоняется схемой (422), а не лимитом."""
-    response = await client.post(
-        TELEGRAM_PATH, content=echo_body(MAX_REQUEST_BODY_BYTES), headers=JSON_HEADERS
-    )
-
-    assert response.status_code == 422
+    for value in (created["login_token"], created["secret"]):
+        assert value not in log

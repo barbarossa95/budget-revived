@@ -1,22 +1,30 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { useLocation } from 'react-router';
 
 import { App } from '../../app/App';
 import { SERVER_UNREACHABLE_MESSAGE, UNEXPECTED_RESPONSE_MESSAGE } from '../../shared/api/errors';
-import type { TokenResponse, UserResponse } from '../../shared/api/generated/model';
-import { getTelegramInitData } from '../../shared/telegram/telegramBridge';
 import { FAMILY, accountsResponse, row } from '../../test/accounts';
 import {
-  TEST_INIT_DATA,
+  LOGIN_PATH,
+  ME_PATH,
+  POLL_PATH,
+  advanceTimers,
   authorizationOf,
   jsonResponse,
+  loginRequestResponse,
+  meResponse,
   requestsTo,
   stubFetch,
+  stubWindowOpen,
+  tokenResponse,
 } from '../../test/auth';
 import { renderApp } from '../../test/render';
 import { joinedResponse } from '../../test/sharing';
+
+// Вход в тестах раздела — по ссылке бота (кнопка «Войти через Telegram» → создание запроса →
+// опрос с токеном), опрос проверяется фальшивыми таймерами.
 
 const JOIN = '/api/invites/join';
 
@@ -46,6 +54,7 @@ const joinRequest = (fetchMock: ReturnType<typeof stubFetch>) => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('Присоединение по ссылке', () => {
@@ -162,64 +171,62 @@ describe('Присоединение по ссылке', () => {
     expect(requestsTo(fetchMock, JOIN)).toHaveLength(3);
   });
 
-  it('Вход по ссылке-приглашению: без сессии — экран входа без запроса; после входа по данным Telegram — тот же адрес, запрос присоединения, затем /accounts с уведомлением', async () => {
-    vi.mocked(getTelegramInitData).mockReturnValue(TEST_INIT_DATA);
-    const user: UserResponse = { id: 'u-1', name: 'Иван Петров', telegram_id: 1 };
-    const token: TokenResponse = {
-      access_token: 'joined-session',
-      expires_in: 604800,
-      token_type: 'Bearer',
-      user,
-    };
-    // Вход и присоединение висят, пока тест не отпустит их ответы.
-    let releaseLogin!: (response: Response) => void;
+  it('Вход по ссылке-приглашению: без сессии — экран входа без запроса; после входа по ссылке бота — тот же адрес, запрос присоединения, затем /accounts с уведомлением', async () => {
+    vi.useFakeTimers();
+    stubWindowOpen();
+    // Присоединение висит, пока тест не отпустит ответ; список счетов отвечает всегда.
     let releaseJoin!: (response: Response) => void;
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockImplementation(() => Promise.resolve(accountsResponse([FAMILY])));
-    fetchMock.mockImplementationOnce(
-      () =>
-        new Promise<Response>((resolve) => {
-          releaseLogin = resolve;
-        }),
-    );
-    fetchMock.mockImplementationOnce(() => Promise.resolve(jsonResponse(user, 200)));
-    fetchMock.mockImplementationOnce(
-      () =>
-        new Promise<Response>((resolve) => {
-          releaseJoin = resolve;
-        }),
-    );
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation((url) => {
+      switch (new URL(String(url), 'http://budgen.local').pathname) {
+        case LOGIN_PATH:
+          return Promise.resolve(loginRequestResponse());
+        case POLL_PATH:
+          return Promise.resolve(tokenResponse({ access_token: 'joined-session' }));
+        case ME_PATH:
+          return Promise.resolve(meResponse());
+        case JOIN:
+          return new Promise<Response>((resolve) => {
+            releaseJoin = resolve;
+          });
+        default:
+          return Promise.resolve(accountsResponse([FAMILY]));
+      }
+    });
     vi.stubGlobal('fetch', fetchMock);
     renderJoinApp('/join/t', false);
 
     // Без сессии — экран входа: ни оболочки, ни навигации, ни запроса присоединения.
-    expect(screen.getByText('Выполняется вход…')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Вход' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Войти через Telegram' })).toBeEnabled();
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     expect(
       screen.queryByRole('heading', { level: 1, name: 'Присоединение к счёту' }),
     ).not.toBeInTheDocument();
-    await waitFor(() => expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/auth/telegram'));
-    expect(requestsTo(fetchMock, JOIN)).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Вход по ссылке бота: создание запроса → опрос с токеном → текущий пользователь.
+    fireEvent.click(screen.getByRole('button', { name: 'Войти через Telegram' }));
+    await advanceTimers(1);
+    await advanceTimers(2_000);
+    await advanceTimers(1);
 
     // Вход выполнен: адрес тот же, присоединение идёт внутри оболочки.
-    await act(async () => {
-      releaseLogin(jsonResponse(token, 200));
-    });
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'Присоединение к счёту' }),
+      screen.getByRole('heading', { level: 1, name: 'Присоединение к счёту' }),
     ).toBeInTheDocument();
     expect(currentPath()).toHaveTextContent('/join/t');
     expect(screen.getByRole('navigation')).toBeInTheDocument();
-    await waitFor(() => expect(requestsTo(fetchMock, JOIN)).toHaveLength(1));
+    expect(requestsTo(fetchMock, JOIN)).toHaveLength(1);
     expect(joinRequest(fetchMock).init?.body).toBe('{"token":"t"}');
 
+    // Ответ присоединения отпущен: успех → /accounts.
     await act(async () => {
       releaseJoin(joinedResponse(FAMILY));
     });
+    await advanceTimers(1);
 
-    expect(await screen.findByText('Вы присоединились к счёту «Семейный»')).toBeInTheDocument();
+    expect(screen.getByText('Вы присоединились к счёту «Семейный»')).toBeInTheDocument();
     expect(currentPath()).toHaveTextContent('/accounts');
+    expect(authorizationOf(requestsTo(fetchMock, ME_PATH)[0]?.[1])).toBe('Bearer joined-session');
   });
 });

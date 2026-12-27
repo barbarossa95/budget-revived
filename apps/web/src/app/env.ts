@@ -12,11 +12,3 @@
  * удаляет мёртвую ветку вместе с модулем формы.
  */
 export const DEV_AUTH_ENABLED: boolean = import.meta.env.VITE_DEV_AUTH_ENABLED === 'true';
-
-/**
- * Имя бота Telegram для ссылок-приглашений (`https://t.me/<бот>/app?startapp=<токен>`):
- * без ведущего `@` и без пробелов по краям. Пустое или незаданное значение — `null`, и тогда
- * клиент составляет веб-ссылки `<origin>/join/<токен>` (удобно для разработки в браузере).
- */
-export const TELEGRAM_BOT_USERNAME: string | null =
-  (import.meta.env.VITE_TELEGRAM_BOT_USERNAME ?? '').trim().replace(/^@/, '') || null;

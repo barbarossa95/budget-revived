@@ -21,6 +21,7 @@ import {
   requestsTo,
   stubFetch,
   unauthorized,
+  waitForSessionEndedScreen,
 } from '../../test/auth';
 
 const LIST = '/api/accounts';
@@ -373,10 +374,9 @@ describe('Ответ 401 в разделе «Счета» обрабатывае
 
     await user.click(deleteButton());
 
-    expect(await screen.findAllByText('Откройте приложение в Telegram')).not.toHaveLength(0);
+    await waitForSessionEndedScreen();
     expect(window.localStorage.getItem('budgen.access_token')).toBeNull();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { level: 1, name: 'Счета' })).not.toBeInTheDocument();
     expect(screen.queryByText('Что-то пошло не так')).not.toBeInTheDocument();
   });

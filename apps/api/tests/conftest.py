@@ -13,6 +13,7 @@ from fastapi import FastAPI
 
 from app.core.config import Settings
 from app.main import create_app
+from tests.bot import ScriptedSession, stub_bot_api
 from tests.helpers import (
     ALEMBIC_DIR,
     BASE_URL,
@@ -122,3 +123,17 @@ async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
             yield client
+
+
+@pytest.fixture(autouse=True)
+def offline_bot_api(monkeypatch: pytest.MonkeyPatch) -> Iterator[ScriptedSession]:
+    """Ни один тест не обращается к настоящему Bot API: сессия бота подменена сценарной
+    по умолчанию, а пауза повтора подключения сокращена. Приложение, которому нужен
+    готовый бот, запускают с `telegram_bot_updates="polling"` и ждут `wait_bot_ready(app)`."""
+    yield stub_bot_api(monkeypatch)
+
+
+@pytest.fixture
+def bot_api(offline_bot_api: ScriptedSession) -> ScriptedSession:
+    """Сценарная сессия Bot API текущего теста — для ответов по сценарию (`script`)."""
+    return offline_bot_api

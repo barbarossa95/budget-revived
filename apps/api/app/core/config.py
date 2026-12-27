@@ -29,8 +29,10 @@ DEFAULT_CORS_ORIGINS = "http://localhost:5173"
 # нужен только схеме (хост и так допускает оба регистра).
 ORIGIN_PATTERN = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]+(:[0-9]+)?", re.ASCII | re.IGNORECASE)
 
-DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS = 86400
 DEFAULT_JWT_EXPIRES_SECONDS = 7 * 24 * 60 * 60
+# Пять минут: столько действует запрос на вход через Telegram с момента создания — за это
+# время пользователь успевает нажать «Начать» в боте, а ссылка входа не живёт дольше нужного.
+DEFAULT_TELEGRAM_LOGIN_REQUEST_TTL_SECONDS = 300
 # Семь суток: приглашение к счёту действует неделю, если срок не задан в настройках.
 DEFAULT_INVITE_EXPIRES_SECONDS = 7 * 24 * 60 * 60
 
@@ -134,13 +136,18 @@ class Settings(BaseSettings):
     # покидает `SecretStr` только там, где им пользуются; в `repr`, `str` и JSON
     # настроек остаётся маска.
     telegram_bot_token: SecretStr | None = None
-    telegram_init_data_max_age_seconds: int = Field(
-        default=DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS, ge=0
-    )
     jwt_secret: SecretStr | None = None
     jwt_expires_seconds: int = Field(default=DEFAULT_JWT_EXPIRES_SECONDS, gt=0)
     # Срок действия приглашения к счёту (`INVITE_EXPIRES_SECONDS`). Секретом не является.
     invite_expires_seconds: int = Field(default=DEFAULT_INVITE_EXPIRES_SECONDS, gt=0)
+    # Как сервис получает сообщения бота (`/start <токен>` для входа): `off` — не получает
+    # вообще (тесты, команды контракта; вход через Telegram отвечает 503), `polling` — долгим
+    # опросом Bot API в lifespan приложения, одним процессом на токен бота.
+    telegram_bot_updates: Literal["off", "polling"] = "off"
+    # Срок действия запроса на вход через Telegram (`TELEGRAM_LOGIN_REQUEST_TTL_SECONDS`).
+    telegram_login_request_ttl_seconds: int = Field(
+        default=DEFAULT_TELEGRAM_LOGIN_REQUEST_TTL_SECONDS, gt=0
+    )
     dev_auth_enabled: bool = False
 
     @field_validator("database_url")
@@ -249,6 +256,17 @@ class Settings(BaseSettings):
             if self.telegram_bot_token is not None
             else None
         )
+        # Опрос сообщений и токен бота имеют смысл только вместе: без опроса бот не отвечает
+        # на ссылки входа, без токена опросу не к чему подключаться.
+        polling = self.telegram_bot_updates == "polling"
+        if polling and bot_token is None:
+            # Проверка раньше общей обязанности токена в `prod`: причина называет обе
+            # переменные — включённый опрос без бота это ошибка конфигурации.
+            raise ValueError(
+                "TELEGRAM_BOT_UPDATES=polling, а TELEGRAM_BOT_TOKEN не задан: опрос сообщений "
+                "бота невозможен без токена бота. Задайте TELEGRAM_BOT_TOKEN (токен от "
+                "@BotFather) или выключите опрос (TELEGRAM_BOT_UPDATES=off)."
+            )
         if bot_token is None and self.app_env == "prod":
             raise ValueError(
                 "TELEGRAM_BOT_TOKEN не задан: в prod укажите токен бота, полученный у @BotFather."
@@ -257,6 +275,14 @@ class Settings(BaseSettings):
             raise ValueError(
                 "TELEGRAM_BOT_TOKEN имеет неверный формат: ожидается <число>:<непустая часть> — "
                 "скопируйте токен бота у @BotFather целиком."
+            )
+        if not polling and bot_token is not None and self.app_env == "prod":
+            # В prod вход через Telegram — единственный вход: ссылки, по которым бот не
+            # отвечает, не должны выдаваться.
+            raise ValueError(
+                "TELEGRAM_BOT_UPDATES не задан или равен off: в prod с токеном бота укажите "
+                "TELEGRAM_BOT_UPDATES=polling — без опроса сообщений бот не подтверждает вход "
+                "и ссылки входа ведут к боту, который не отвечает."
             )
 
 
@@ -276,7 +302,8 @@ def tooling_settings() -> Settings:
         cors_origins=None,
         log_level="INFO",
         telegram_bot_token=None,
-        telegram_init_data_max_age_seconds=DEFAULT_TELEGRAM_INIT_DATA_MAX_AGE_SECONDS,
+        telegram_bot_updates="off",
+        telegram_login_request_ttl_seconds=DEFAULT_TELEGRAM_LOGIN_REQUEST_TTL_SECONDS,
         jwt_secret=None,
         jwt_expires_seconds=DEFAULT_JWT_EXPIRES_SECONDS,
         invite_expires_seconds=DEFAULT_INVITE_EXPIRES_SECONDS,

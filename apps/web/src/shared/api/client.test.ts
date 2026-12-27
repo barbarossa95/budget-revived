@@ -18,6 +18,7 @@ import {
   getHealth,
   getMe,
   getPostAuthDevUrl,
+  getPostAuthTelegramPollUrl,
   getPostAuthTelegramUrl,
   patchAccountsByAccountId,
   patchOperationsByOperationId,
@@ -26,6 +27,7 @@ import {
   postAccountsByAccountIdOperations,
   postAuthDev,
   postAuthTelegram,
+  postAuthTelegramPoll,
   postInvitesJoin,
   postOperationsByOperationIdTransition,
   useDeleteAccountsByAccountId,
@@ -46,12 +48,14 @@ import {
   usePostAccountsByAccountIdOperations,
   usePostAuthDev,
   usePostAuthTelegram,
+  usePostAuthTelegramPoll,
   usePostInvitesJoin,
   usePostOperationsByOperationIdTransition,
 } from './generated';
 import type {
   AccountResponse,
   HealthResponse,
+  LoginRequestResponse,
   OperationResponse,
   TokenResponse,
   UserResponse,
@@ -69,6 +73,12 @@ const token: TokenResponse = {
   expires_in: 604800,
   token_type: 'Bearer',
   user,
+};
+const loginRequest: LoginRequestResponse = {
+  login_token: 't',
+  secret: 's',
+  deep_link: 'https://t.me/budgen_test_bot?start=t',
+  expires_in: 300,
 };
 
 const jsonResponse = (body: unknown, status: number) =>
@@ -136,30 +146,59 @@ describe('сгенерированный клиент', () => {
 describe('сгенерированный клиент: операции входа и текущего пользователя', () => {
   it('хуки операций — функции', () => {
     expect(typeof usePostAuthTelegram).toBe('function');
+    expect(typeof usePostAuthTelegramPoll).toBe('function');
     expect(typeof usePostAuthDev).toBe('function');
     expect(typeof useGetMe).toBe('function');
   });
 
   it('адреса — относительные пути контракта, ключ запроса текущего пользователя — /api/me', () => {
     expect(getPostAuthTelegramUrl()).toBe('/api/auth/telegram');
+    expect(getPostAuthTelegramPollUrl()).toBe('/api/auth/telegram/poll');
     expect(getPostAuthDevUrl()).toBe('/api/auth/dev');
     expect(getGetMeUrl()).toBe('/api/me');
     expect(getGetMeQueryKey()).toEqual(['/api/me']);
   });
 
-  it('postAuthTelegram отправляет POST /api/auth/telegram с JSON-телом {init_data}', async () => {
-    const fetchMock = stubFetch().mockResolvedValue(jsonResponse(token, 200));
+  it('postAuthTelegram отправляет POST /api/auth/telegram без тела и возвращает запрос на вход', async () => {
+    const fetchMock = stubFetch().mockResolvedValue(jsonResponse(loginRequest, 200));
 
-    const result = await postAuthTelegram({ init_data: 'a=b' });
+    const result = await postAuthTelegram();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe('/api/auth/telegram');
     expect(init?.method).toBe('POST');
+    // Тела нет — нет и заголовка содержимого.
+    expect(init?.body).toBeUndefined();
+    expect(new Headers(init?.headers).has('content-type')).toBe(false);
+    expect(result.data).toEqual<LoginRequestResponse>(loginRequest);
+    expect(result.status).toBe(200);
+  });
+
+  it('postAuthTelegramPoll отправляет POST /api/auth/telegram/poll с JSON-телом {login_token, secret}', async () => {
+    const fetchMock = stubFetch().mockResolvedValue(jsonResponse(token, 200));
+
+    const result = await postAuthTelegramPoll({ login_token: 't', secret: 's' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe('/api/auth/telegram/poll');
+    expect(init?.method).toBe('POST');
     expect(new Headers(init?.headers).get('content-type')).toBe('application/json');
-    expect(init?.body).toBe(JSON.stringify({ init_data: 'a=b' }));
+    expect(init?.body).toBe(JSON.stringify({ login_token: 't', secret: 's' }));
     expect(result.data).toEqual<TokenResponse>(token);
     expect(result.status).toBe(200);
+  });
+
+  it('postAuthTelegramPoll: ответ 202 ожидания различается по коду статуса — данные те же, что прислал сервер', async () => {
+    stubFetch().mockResolvedValue(jsonResponse({ status: 'pending' }, 202));
+
+    const result = await postAuthTelegramPoll({ login_token: 't', secret: 's' });
+
+    expect(result.status).toBe(202);
+    // Orval типизирует данные при любом коде успеха как TokenResponse: экран различает по коду и наличию access_token.
+    expect(result.data).toEqual({ status: 'pending' });
+    expect('access_token' in result.data).toBe(false);
   });
 
   it('postAuthDev отправляет POST /api/auth/dev с телом {telegram_id, name}', async () => {

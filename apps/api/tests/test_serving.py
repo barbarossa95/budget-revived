@@ -133,6 +133,16 @@ def unfit_prod_auth_settings() -> dict[str, tuple[dict[str, str], str, str | Non
             jwt_secret,
         ),
         "without-bot-token": ({"JWT_SECRET": jwt_secret}, "TELEGRAM_BOT_TOKEN не задан", None),
+        "without-bot-updates": (
+            {"JWT_SECRET": jwt_secret, "TELEGRAM_BOT_TOKEN": TEST_BOT_TOKEN},
+            "TELEGRAM_BOT_UPDATES не задан или равен off",
+            None,
+        ),
+        "polling-without-bot-token": (
+            {"JWT_SECRET": jwt_secret, "TELEGRAM_BOT_UPDATES": "polling"},
+            "TELEGRAM_BOT_UPDATES=polling, а TELEGRAM_BOT_TOKEN не задан",
+            None,
+        ),
         "malformed-bot-token": (
             {"JWT_SECRET": jwt_secret, "TELEGRAM_BOT_TOKEN": malformed},
             "TELEGRAM_BOT_TOKEN имеет неверный формат",
@@ -150,8 +160,9 @@ def test_server_refuses_to_start_in_prod_with_unfit_auth_settings(
     tmp_path: Path, variables: dict[str, str], reason: str, hidden_value: str | None
 ) -> None:
     """Сценарии «prod без секрета», «prod с коротким секретом», «prod с непригодным
-    секретом», «prod без токена бота» и токен бота неверного формата: сервер называет
-    переменную, не раскрывает значение и не начинает обслуживать запросы."""
+    секретом», «prod без токена бота», «prod без опроса сообщений», «опрос без токена бота»
+    и токен бота неверного формата: сервер называет переменную, не раскрывает значение
+    и не начинает обслуживать запросы."""
     database_file = tmp_path / "data" / "app.db"
 
     result = run_server_until_exit(database_file, **variables)
@@ -212,6 +223,7 @@ def test_server_starts_in_prod_with_explicit_cors_origins(tmp_path: Path) -> Non
             CORS_ORIGINS="https://app.example",
             JWT_SECRET=secrets.token_hex(32),
             TELEGRAM_BOT_TOKEN=TEST_BOT_TOKEN,
+            TELEGRAM_BOT_UPDATES="polling",
         ),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -225,4 +237,6 @@ def test_server_starts_in_prod_with_explicit_cors_origins(tmp_path: Path) -> Non
 
     assert response is not None and response.status_code == 200, stderr
     assert "Application startup complete" in stderr
+    # Опрос включён, но готовность сервиса от Bot API не зависит: сервер отвечает, даже если
+    # Bot API недоступен или отклонил фиктивный токен.
     assert database_file.is_file()

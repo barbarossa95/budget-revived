@@ -124,6 +124,21 @@ body {
   margin-bottom: 16px;
 }
 
+/* Действия экрана входа (кнопка входа, «Отмена», «Начать заново»): столбцом во всю ширину. */
+.app-auth-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+/* Блок под главным действием экрана входа (форма для разработки): отделён от него линией. */
+.app-auth-secondary {
+  margin-top: 24px;
+  padding-top: 24px;
+  border-top: 1px solid #f0f0f0;
+}
+
 /* Текст только для вспомогательных технологий (скринридеров). */
 .app-visually-hidden {
   position: absolute;
