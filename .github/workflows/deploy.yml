@@ -25,9 +25,9 @@ jobs:
             cd "$APP_DIR"
             git fetch origin main && git reset --hard origin/main
 
-            # Всё окружение — из секрета ENV_FILE (шаблон — .env.example);
+            # Всё окружение — из секрета APP_ENV (шаблон — .env.example);
             # файл перезаписывается целиком, права — только владельцу.
             umask 077
-            printf '%s\n' "${{ secrets.ENV_FILE }}" > .env
+            printf '%s\n' "${{ secrets.APP_ENV }}" > .env
 
             docker compose --env-file .env up -d --build --remove-orphans
