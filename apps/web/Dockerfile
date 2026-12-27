@@ -5,7 +5,7 @@
 # из него перед сборкой генерируется клиент API. Файлы .env* в контекст не попадают
 # (.dockerignore): в сборке нет формы входа для разработки.
 
-FROM node:26.15.1-alpine AS build
+FROM node:26-alpine AS build
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME/bin:$PATH"
 # Версия pnpm — из поля packageManager корневого package.json.
@@ -22,7 +22,7 @@ COPY apps/web apps/web
 # Сборка веб-клиента: генерирует клиент API, проверяет типы и собирает dist.
 RUN pnpm --filter @budgen/web build
 
-FROM node:26.15.1-alpine
+FROM node:26-alpine
 RUN npm install --global serve
 WORKDIR /app
 COPY --from=build /app/apps/web/dist dist
