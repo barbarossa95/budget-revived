@@ -51,6 +51,11 @@ export const EMPTY_HINTS = {
   candidate: 'Кандидаты не влияют на баланс и прогноз.',
 } satisfies Record<OperationResponse['group'], string>;
 
+/**
+ * Скрытый префикс доступного имени кнопки изменения строки: за ним идёт содержимое кнопки —
+ * сумма, описание и дата. Пробел в конце отделяет префикс от суммы.
+ */
+export const OPEN_OPERATION_PREFIX = 'Изменить операцию. ';
 export const NO_DESCRIPTION_LABEL = 'Без описания';
 
 /** Уведомление о сбое перехода над списком. */
@@ -77,8 +82,6 @@ export const INCOME_LABEL = 'Доход';
 export const AMOUNT_LABEL = 'Сумма';
 export const DESCRIPTION_LABEL = 'Описание';
 export const DATE_LABEL = 'Дата';
-/** Заголовок столбца действия таблицы операций; остальные столбцы — AMOUNT_LABEL, DESCRIPTION_LABEL, DATE_LABEL. */
-export const ACTION_COLUMN_LABEL = 'Действие';
 /** С уточнением: `groupLabel` из `operationGroups.ts` — подпись самой группы («Куплено»…). */
 export const GROUP_FIELD_LABEL = 'Группа';
 

@@ -226,7 +226,7 @@ describe('Маршрут /accounts/<id> и разрешение счёта', () 
     expect(
       await screen.findByRole('heading', { level: 1, name: ACCOUNTS_TITLE }),
     ).toBeInTheDocument();
-    expect(await screen.findAllByRole('link', { name: /^Открыть счёт/ })).toHaveLength(2);
+    expect(await screen.findAllByRole('listitem')).toHaveLength(2);
     expect(screen.queryByRole('link', { name: BACK_TO_ACCOUNTS })).not.toBeInTheDocument();
   });
 

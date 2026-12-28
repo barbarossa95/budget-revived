@@ -179,7 +179,7 @@ describe('Переходы между группами на экране счё�
     // «Кандидат»: кнопка перехода — с классом цели нажатия и доступным именем «текст + операция».
     expect(await screen.findByText('Телевизор')).toBeInTheDocument();
     const tvButton = screen.getByRole('button', { name: 'В запланировано «Телевизор»' });
-    expect(tvButton).toHaveClass('operations-table__action');
+    expect(tvButton).toHaveClass('operation-row__action', 'accounts-dialog__button');
     expect(tvButton).toHaveTextContent('В запланировано');
 
     // Два нажатия до ответа: один запрос — с телом и заголовком Authorization; кнопка недоступна.

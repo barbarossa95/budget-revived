@@ -61,6 +61,7 @@ import {
   GROUP_DATE_REQUIRED_MESSAGE,
   GROUP_FIELD_LABEL,
   INCOME_LABEL,
+  OPEN_OPERATION_PREFIX,
   OPERATION_REJECTED_MESSAGE,
   OPERATION_UNAVAILABLE_MESSAGE,
   PROJECTED_LABEL,
@@ -281,15 +282,21 @@ const valueUnder = (label: string): string => {
 /** Строка операции с данным описанием. */
 const rowOf = (description: string): HTMLElement => {
   const row = screen
-    .getByText(description, { selector: '.operations-table__description' })
-    .closest('tr');
+    .getByText(description, { selector: '.operation-row__description' })
+    .closest('li');
   if (row === null) throw new Error(`Нет строки «${description}»`);
   return row;
 };
 
+/** Кнопка изменения в строке с данным описанием — доступное имя начинается с «Изменить операцию.». */
+const openRow = (description: string): HTMLElement =>
+  within(rowOf(description)).getByRole('button', {
+    name: new RegExp(`^${OPEN_OPERATION_PREFIX.trim()}`),
+  });
+
 /** Сумма со знаком в строке. */
 const amountOf = (row: HTMLElement): string | undefined =>
-  row.querySelector('.operations-table__amount')?.textContent;
+  row.querySelector('.operation-row__amount')?.textContent;
 
 /** Поставить или очистить поле даты одним событием изменения. */
 const setDate = (value: string): void => {
@@ -384,8 +391,7 @@ describe('Окно операции на экране счёта', () => {
       server.create = (request) => Promise.resolve(commitCreate(server, request));
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       await waitFor(() =>
-        // Строка заголовков столбцов и три строки операций.
-        expect(within(panel('Куплено')).getAllByRole('row')).toHaveLength(4),
+        expect(within(panel('Куплено')).getAllByRole('listitem')).toHaveLength(3),
       );
       expect(requestsTo(fetchMock, PURCHASED_TAB)).toHaveLength(2);
       expect(requestsTo(fetchMock, BALANCES)).toHaveLength(2);
@@ -394,8 +400,7 @@ describe('Окно операции на экране счёта', () => {
         type: 'expense',
       };
       const createdRow = within(panel('Куплено'))
-        .getAllByRole('row')
-        .slice(1)
+        .getAllByRole('listitem')
         .find((row) => amountOf(row) === signedAmount(created));
       expect(createdRow).toHaveTextContent('Продукты');
       await waitFor(() => expect(valueUnder(BALANCE_LABEL)).toBe(formatMoney('-1284.60')));
@@ -448,7 +453,7 @@ describe('Окно операции на экране счёта', () => {
     const patches = () => requestsTo(fetchMock, patchPath);
 
     // Нажатие строки: окно изменения с заполненными полями этой операции.
-    await user.click(rowOf('Продукты'));
+    await user.click(openRow('Продукты'));
     expect(dialog()).toHaveAccessibleName(EDIT_DIALOG_TITLE);
     expect(amountInput()).toHaveValue(GROCERIES.amount);
     expect(descriptionInput()).toHaveValue('Продукты');
@@ -482,18 +487,17 @@ describe('Окно операции на экране счёта', () => {
         signedAmount({ amount: '1500.00', type: 'income' }),
       ),
     );
-    // Строка заголовков столбцов и две строки операций.
-    expect(within(panel('Куплено')).getAllByRole('row')).toHaveLength(3);
+    expect(within(panel('Куплено')).getAllByRole('listitem')).toHaveLength(2);
     await waitFor(() => expect(valueUnder(BALANCE_LABEL)).toBe(formatMoney('1550.00')));
     expect(valueUnder(PROJECTED_LABEL)).toBe(formatMoney('-640.30'));
     expect(requestsTo(fetchMock, PURCHASED_TAB)).toHaveLength(2);
     expect(requestsTo(fetchMock, BALANCES)).toHaveLength(2);
 
     // Смена группы: после 200 строки нет в «Куплено», она есть в «Кандидат», «Баланс» изменился.
-    await user.click(rowOf('Продукты и бытовая химия'));
+    await user.click(openRow('Продукты и бытовая химия'));
     expect(dialog()).toHaveAccessibleName(EDIT_DIALOG_TITLE);
     // Обновление списка «Куплено» после сохранения висит, пока тест его не отпустит: окно
-    // закрывается, когда строка ещё в документе (как в браузере, где ответ не мгновенен).
+    // закрывается, когда кнопка строки ещё в документе (как в браузере, где ответ не мгновенен).
     let releaseList!: () => void;
     const commitSave = server.update;
     server.update = (request, operationId) => {
@@ -508,7 +512,7 @@ describe('Окно операции на экране счёта', () => {
     await user.selectOptions(groupSelect(), 'candidate');
     await user.click(submitButton());
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    // Строка уходит в другую вкладку: фокус — на «Добавить операцию», а не на строку,
+    // Строка уходит в другую вкладку: фокус — на «Добавить операцию», а не на кнопку строки,
     // которую обновление списка размонтирует.
     await waitFor(() => expect(document.activeElement).toBe(addButton()));
     await act(async () => {
@@ -527,7 +531,7 @@ describe('Окно операции на экране счёта', () => {
     ).toBeInTheDocument();
 
     // «Отмена» закрывает окно без запроса.
-    await user.click(rowOf('Продукты и бытовая химия'));
+    await user.click(openRow('Продукты и бытовая химия'));
     expect(dialog()).toHaveAccessibleName(EDIT_DIALOG_TITLE);
     await user.click(cancelButton());
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -544,7 +548,7 @@ describe('Окно операции на экране счёта', () => {
     const deletes = () => requestsTo(fetchMock, groceriesPath);
 
     // «Удалить операцию» — подтверждение в том же окне: заголовок, текст и кнопки; запроса нет.
-    await user.click(rowOf('Продукты'));
+    await user.click(openRow('Продукты'));
     expect(deleteAction()).toHaveClass('accounts-dialog__button');
     expect(withinDialog().queryByRole('button', { name: DELETE_BUTTON })).not.toBeInTheDocument();
     // Сумма изменена до подтверждения.
@@ -594,8 +598,7 @@ describe('Окно операции на экране счёта', () => {
     });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(within(panel('Куплено')).queryByText('Продукты')).not.toBeInTheDocument();
-    // Строка заголовков столбцов и одна строка операции.
-    expect(within(panel('Куплено')).getAllByRole('row')).toHaveLength(2);
+    expect(within(panel('Куплено')).getAllByRole('listitem')).toHaveLength(1);
     expect(requestsTo(fetchMock, PURCHASED_TAB)).toHaveLength(2);
     expect(requestsTo(fetchMock, BALANCES)).toHaveLength(2);
 
@@ -603,7 +606,7 @@ describe('Окно операции на экране счёта', () => {
     server.remove = (operationId) => Promise.resolve(commitRemove(server, operationId));
     await user.click(tab('Кандидат'));
     expect(await within(panel('Кандидат')).findByText('Телевизор')).toBeInTheDocument();
-    await user.click(rowOf('Телевизор'));
+    await user.click(openRow('Телевизор'));
     await user.click(deleteAction());
     await user.click(deleteButton());
     expect(await screen.findByText(EMPTY_MESSAGES.candidate)).toBeInTheDocument();
@@ -615,7 +618,7 @@ describe('Окно операции на экране счёта', () => {
     server.remove = () => Promise.resolve(jsonResponse({ detail: 'Not Found' }, 404));
     await user.click(tab('Запланировано'));
     expect(await within(panel('Запланировано')).findByText('Ремонт')).toBeInTheDocument();
-    await user.click(rowOf('Ремонт'));
+    await user.click(openRow('Ремонт'));
     await user.click(deleteAction());
     await user.click(deleteButton());
     expect(await withinDialog().findByRole('alert')).toHaveTextContent(
@@ -627,7 +630,7 @@ describe('Окно операции на экране счёта', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
-  it('Отказы и фокус: 502 на изменение — окно открыто с общим сообщением и «Повторить» (один новый запрос), после 200 фокус на строке; 422 на создание — «Проверьте поля операции.» без «Повторить», значения на месте; 404 на изменение — «Эта операция больше недоступна.», «Сохранить» и «Удалить операцию» недоступны, «Отмена» доступна, новый GET /api/accounts, после «Отмены» фокус на «Добавить операцию»; 404 на создание — «Этот счёт больше недоступен.»; «Отмена» окна создания — фокус на «Добавить операцию»; цели нажатия — шесть классов, правила не ниже 44 px; 401 — токен удалён, экран входа, окна нет', async () => {
+  it('Отказы и фокус: 502 на изменение — окно открыто с общим сообщением и «Повторить» (один новый запрос), после 200 фокус на кнопке строки; 422 на создание — «Проверьте поля операции.» без «Повторить», значения на месте; 404 на изменение — «Эта операция больше недоступна.», «Сохранить» и «Удалить операцию» недоступны, «Отмена» доступна, новый GET /api/accounts, после «Отмены» фокус на «Добавить операцию»; 404 на создание — «Этот счёт больше недоступен.»; «Отмена» окна создания — фокус на «Добавить операцию»; цели нажатия — шесть классов, правила не ниже 44 px; 401 — токен удалён, экран входа, окна нет', async () => {
     const server = createServer();
     const fetchMock = stubNetwork(server);
     // Ловушка фокуса включена: синхронный `.focus()` при закрытии окна вернул бы фокус в окно.
@@ -638,7 +641,7 @@ describe('Окно операции на экране счёта', () => {
       expect(await screen.findByText('Продукты')).toBeInTheDocument();
       const groceriesPath = `/api/operations/${GROCERIES.id}`;
       const patches = () => requestsTo(fetchMock, groceriesPath);
-      const row = rowOf('Продукты');
+      const row = openRow('Продукты');
 
       // Нет связи на изменение (502 с пустым телом): окно открыто с общим сообщением и «Повторить».
       server.update = () => Promise.resolve(emptyResponse(502));
@@ -653,7 +656,7 @@ describe('Окно операции на экране счёта', () => {
         expect(button).toHaveClass('accounts-dialog__button');
       }
 
-      // «Повторить» — один новый запрос; после 200 окно закрыто, фокус — на строке.
+      // «Повторить» — один новый запрос; после 200 окно закрыто, фокус — на кнопке строки.
       server.update = (request, operationId) =>
         Promise.resolve(commitUpdate(server, request, operationId));
       await user.click(retryButton());
@@ -680,7 +683,7 @@ describe('Окно операции на экране счёта', () => {
       // доступна, список счетов запрошен заново; после «Отмены» фокус — на «Добавить операцию».
       const listRequests = requestsTo(fetchMock, LIST).length;
       server.update = () => Promise.resolve(jsonResponse({ detail: 'Not Found' }, 404));
-      await user.click(rowOf('Продукты'));
+      await user.click(openRow('Продукты'));
       await user.click(submitButton());
       expect(await withinDialog().findByRole('alert')).toHaveTextContent(
         OPERATION_UNAVAILABLE_MESSAGE,
@@ -714,34 +717,29 @@ describe('Окно операции на экране счёта', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       await waitFor(() => expect(addButton()).toHaveFocus());
 
-      // Цели нажатия: вкладка, строка таблицы, кнопка перехода, «Добавить операцию», «К счетам»
-      // и кнопки окна несут свои классы, а правило каждого класса в стилях задаёт не ниже 44 px.
+      // Цели нажатия: вкладка, кнопки строки, «Добавить операцию», «К счетам» и кнопки окна
+      // несут свои классы, а правило каждого класса в стилях задаёт не ниже 44 px.
       expect(tab('Куплено')).toHaveClass('group-tabs__tab');
-      expect(row).toHaveClass('operations-table__row');
+      expect(row).toHaveClass('operation-row__open');
       expect(addButton()).toHaveClass('account-add-operation');
       expect(screen.getByRole('link', { name: BACK_TO_ACCOUNTS })).toHaveClass('account-back');
       await user.click(tab('Кандидат'));
       expect(await within(panel('Кандидат')).findByText('Телевизор')).toBeInTheDocument();
       expect(
         screen.getByRole('button', { name: `${transitionLabel('planned')} «Телевизор»` }),
-      ).toHaveClass('operations-table__action');
+      ).toHaveClass('operation-row__action');
       const css = shellCss();
       for (const selector of [
         '.group-tabs__tab',
-        '.operations-table__row',
-        '.operations-table__action',
+        '.operation-row__open',
+        '.operation-row__action',
         '.account-add-operation',
         '.account-back',
         '.accounts-dialog__button',
       ]) {
         const rule = cssRule(css, selector);
         expect(rule, selector).not.toBe('');
-        // Строка таблицы задаёт высоту через `height` (в табличной раскладке `min-height`
-        // на `tr` не работает), остальные цели — через `min-height`.
-        expect(
-          Math.max(pixels(rule, 'height'), pixels(rule, 'min-height')),
-          selector,
-        ).toBeGreaterThanOrEqual(44);
+        expect(pixels(rule, 'min-height'), selector).toBeGreaterThanOrEqual(44);
       }
 
       // 401 на создание: токен удалён, показан экран входа, окна и его уведомления нет.

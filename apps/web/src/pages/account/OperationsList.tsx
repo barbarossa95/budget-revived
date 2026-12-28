@@ -11,7 +11,7 @@ import type {
 import { RETRY_LABEL } from '../accounts/messages';
 import { EMPTY_HINTS, EMPTY_MESSAGES, OPERATIONS_LOADING_MESSAGE } from './messages';
 import type { OperationGroup } from './operationGroups';
-import { OperationsTable } from './OperationsTable';
+import { OperationRow } from './OperationRow';
 import { useAccountOperations } from './useOperations';
 
 interface OperationsListProps {
@@ -19,7 +19,7 @@ interface OperationsListProps {
   account: AccountResponse;
   /** Активная вкладка — параметр `group` запроса списка. */
   group: OperationGroup;
-  /** Нажатие строки — изменение операции: `trigger` — сама строка (открывший элемент окна). */
+  /** Нажатие строки — изменение операции: `trigger` — сама кнопка строки (открывший элемент окна). */
   onEdit: (operation: OperationResponse, trigger: HTMLElement) => void;
   /** Уведомление над содержимым — сбой перехода в строке; `null` — уведомления нет. */
   notice?: ReactNode;
@@ -44,7 +44,7 @@ interface OperationsListProps {
  * | ошибка, данных нет | уведомление (`getErrorMessage`) и «Повторить» |
  * | данных нет, ответ не по контракту (не массив) | сообщение о нечитаемом ответе и «Повторить» |
  * | массив пуст | сообщение и подсказка пустой вкладки — по группе; сообщения об ошибке нет |
- * | массив не пуст | таблица строк в порядке ответа сервера; при неудачном обновлении — ещё уведомление над таблицей |
+ * | массив не пуст | строки в порядке ответа сервера; при неудачном обновлении — ещё уведомление над списком |
  *
  * Клиент не сортирует, не фильтрует и не смешивает списки групп: порядок и состав знает
  * только сервер. У каждой вкладки своя запись кэша: пока ответ новой вкладки не получен,
@@ -132,13 +132,18 @@ export function OperationsList({
         <>
           {/* Неудачное обновление при показанных строках: строки остаются, уведомление — над ними. */}
           {failure !== null && failureNotice(getErrorMessage(failure))}
-          <OperationsTable
-            operations={list}
-            onEdit={onEdit}
-            onTransition={onTransition}
-            isTransitionPending={isTransitionPending}
-            transitionsBlocked={transitionsBlocked}
-          />
+          <ul className="operation-list">
+            {list.map((operation) => (
+              <OperationRow
+                key={operation.id}
+                operation={operation}
+                onEdit={onEdit}
+                onTransition={onTransition}
+                transitionPending={isTransitionPending?.(operation) ?? false}
+                transitionsBlocked={transitionsBlocked}
+              />
+            ))}
+          </ul>
         </>
       );
     }
