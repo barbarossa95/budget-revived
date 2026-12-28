@@ -23,6 +23,7 @@ apps/api/data/
 # Node
 node_modules/
 dist/
+.vitest/
 
 # Сгенерированный клиент API: производный артефакт контракта, получается только
 # генерацией (`pnpm gen:api`)

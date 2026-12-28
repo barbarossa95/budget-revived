@@ -77,11 +77,12 @@ const stubNetwork = (operations: (path: string) => Promise<Response>) => {
 const tab = (name: string) =>
   within(screen.getByRole('tablist', { name: 'Группы операций' })).getByRole('tab', { name });
 
-/** Описания строк списка внутри панели — в порядке документа. */
+/** Описания строк таблицы внутри панели — в порядке документа; первая строка — заголовки столбцов. */
 const descriptionsOf = (panel: HTMLElement): (string | null)[] =>
   within(panel)
-    .getAllByRole('listitem')
-    .map((item) => item.querySelector('.operation-row__description')?.textContent ?? null);
+    .getAllByRole('row')
+    .slice(1)
+    .map((row) => row.querySelector('.operations-table__description')?.textContent ?? null);
 
 describe('Список операций вкладки на экране счёта', () => {
   it('Состояния списка: пока ответа нет — индикатор и «Загружаем операции…» без строк и пустого состояния; 502 с пустым телом — общее сообщение и «Повторить», после повтора — строки; пустая вкладка — сообщение и подсказка без ошибки; 200 с пустым телом — «Не удалось прочитать ответ сервера. Попробуйте позже.»; показанные строки при неудачном обновлении остаются с уведомлением над списком', async () => {
@@ -106,7 +107,7 @@ describe('Список операций вкладки на экране счё�
     // ни сообщения об ошибке.
     expect(screen.getByText(OPERATIONS_LOADING_MESSAGE)).toBeInTheDocument();
     expect(document.querySelector('.ant-spin[aria-busy="true"]')).not.toBeNull();
-    expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+    expect(screen.queryAllByRole('row')).toHaveLength(0);
     expect(screen.queryByText(EMPTY_MESSAGES.purchased)).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     await waitFor(() => expect(requestsTo(fetchMock, PURCHASED_TAB)).toHaveLength(1));
@@ -118,7 +119,7 @@ describe('Список операций вкладки на экране счё�
     const failureAlert = await screen.findByRole('alert');
     expect(failureAlert).toHaveTextContent(SERVER_UNREACHABLE_MESSAGE);
     const retryButton = within(failureAlert).getByRole('button', { name: RETRY_LABEL });
-    expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+    expect(screen.queryAllByRole('row')).toHaveLength(0);
     expect(screen.queryByText(EMPTY_MESSAGES.purchased)).not.toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/Bad Gateway|502/);
 
@@ -127,7 +128,8 @@ describe('Список операций вкладки на экране счё�
     await user.click(retryButton);
     expect(await screen.findByText('Продукты')).toBeInTheDocument();
     expect(screen.getByText('Возврат долга')).toBeInTheDocument();
-    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    // Строка заголовков столбцов и две строки операций.
+    expect(screen.getAllByRole('row')).toHaveLength(3);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByText(OPERATIONS_LOADING_MESSAGE)).not.toBeInTheDocument();
     expect(requestsTo(fetchMock, PURCHASED_TAB)).toHaveLength(2);
@@ -137,7 +139,7 @@ describe('Список операций вкладки на экране счё�
     await user.click(tab('Кандидат'));
     expect(await screen.findByText(EMPTY_MESSAGES.candidate)).toBeInTheDocument();
     expect(screen.getByText(EMPTY_HINTS.candidate)).toBeInTheDocument();
-    expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+    expect(screen.queryAllByRole('row')).toHaveLength(0);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByText(OPERATIONS_LOADING_MESSAGE)).not.toBeInTheDocument();
     expect(requestsTo(fetchMock, CANDIDATE_TAB)).toHaveLength(1);
@@ -151,7 +153,7 @@ describe('Список операций вкладки на экране счё�
     expect(screen.queryByText(SERVER_UNREACHABLE_MESSAGE)).not.toBeInTheDocument();
     expect(screen.queryByText('Что-то пошло не так')).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: CASH.name })).toBeInTheDocument();
-    expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+    expect(screen.queryAllByRole('row')).toHaveLength(0);
     expect(screen.queryByText(EMPTY_MESSAGES.planned)).not.toBeInTheDocument();
 
     // Повтор успешен: показаны строки вкладки.
@@ -173,12 +175,14 @@ describe('Список операций вкладки на экране счё�
     expect(within(refreshAlert).getByRole('button', { name: RETRY_LABEL })).toBeInTheDocument();
     expect(screen.getByText('Ремонт')).toBeInTheDocument();
     expect(screen.getByText('Премия')).toBeInTheDocument();
-    const list = within(screen.getByRole('tabpanel', { name: 'Запланировано' })).getByRole('list');
+    const table = within(screen.getByRole('tabpanel', { name: 'Запланировано' })).getByRole(
+      'table',
+    );
     expect(
-      refreshAlert.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
+      refreshAlert.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(screen.queryByText(OPERATIONS_LOADING_MESSAGE)).not.toBeInTheDocument();
-    expect(document.querySelector('.ant-spin')).not.toBeInTheDocument();
+    expect(document.querySelector('.ant-spin[aria-busy="true"]')).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain('Failed to fetch');
     expect(requestsTo(fetchMock, PLANNED_TAB)).toHaveLength(3);
 
@@ -196,7 +200,8 @@ describe('Список операций вкладки на экране счё�
     expect(await screen.findByText('Хлеб')).toBeInTheDocument();
     const purchased = screen.getByRole('tabpanel', { name: 'Куплено' });
     expect(descriptionsOf(purchased)).toEqual(['Бензин', 'Продукты', 'Хлеб']);
-    expect(within(purchased).getAllByRole('listitem')).toHaveLength(3);
+    // Строка заголовков столбцов и три строки операций.
+    expect(within(purchased).getAllByRole('row')).toHaveLength(4);
     expect(requestsTo(fetchMock, PURCHASED_TAB)).toHaveLength(1);
     expect(authorizationOf(requestsTo(fetchMock, PURCHASED_TAB)[0]?.[1])).toMatch(/^Bearer \S+$/);
 

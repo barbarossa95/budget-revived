@@ -3,3 +3,6 @@ dist
 
 # Сгенерированный клиент: форматирует сам Orval (тем же Prettier)
 src/shared/api/generated
+
+# Кэш прогонов vitest (JSON-отчёты), появляется после локальных запусков тестов
+.vitest

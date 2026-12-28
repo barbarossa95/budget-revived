@@ -434,94 +434,66 @@ body {
 }
 
 /*
- * Список операций активной вкладки — под вкладками: строка — кнопка изменения всем текстом
- * строки слева (сумма, описание и дата столбиком), кнопка перехода — рядом справа. Без отступов
- * и маркеров, как список счетов.
+ * Таблица операций активной вкладки — под вкладками: строка целиком — цель изменения
+ * операции, кнопка перехода — в столбце «Действие» справа. Строка таблицы — не обычный
+ * блок: `min-height` на `tr` не работает (табличная строка), поэтому нижнюю границу цели
+ * касания 44 px задаёт `height` — в табличной раскладке он ведёт себя как минимальная
+ * высота, а обивка ячеек antd обычно даёт больше.
  */
-.operation-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.operation-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  min-width: 0;
-  min-height: 44px;
-  padding: 4px 0;
-  border-bottom: 1px solid #f0f0f0;
+.operations-table__row {
+  height: 44px;
+  cursor: pointer;
 }
 
 /*
- * Кнопка изменения — нативная кнопка без облика кнопки, занимает всё место строки левее
- * кнопки перехода. Сжимается и переносит текст на любом символе: описание из 255 символов
- * переносится внутри кнопки и не выталкивает кнопку перехода за край экрана шириной 320 px.
- * Цель касания — не ниже 44 px по высоте.
+ * Кнопка перехода — обычный элемент, `min-height` работает; подпись кнопки не переносится
+ * (antd, `white-space: nowrap`). Цель касания — не ниже 44 px.
  */
-.operation-row__open {
-  flex: 1 1 auto;
-  min-width: 0;
+.operations-table__action {
   min-height: 44px;
-  padding: 4px 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
 }
 
-/* Сумма со знаком («+» доход, «−» расход) — первой строкой, полуполужирная. */
-.operation-row__amount {
-  display: block;
+/* Сумма со знаком («+» доход, «−» расход) — полужирная. */
+.operations-table__amount {
   font-size: 16px;
   font-weight: 600;
   line-height: 24px;
 }
 
 /* Цвет суммы — переменные с контрастом не ниже 4.5:1 на белом (см. `:root`); знак в тексте делает смысл независимым от цвета. */
-.operation-row__amount--income {
+.operations-table__amount--income {
   color: var(--operation-income-color);
 }
 
-.operation-row__amount--expense {
+.operations-table__amount--expense {
   color: var(--operation-expense-color);
 }
 
-.operation-row__description {
-  display: block;
+.operations-table__description {
   color: rgba(0, 0, 0, 0.88);
   font-size: 16px;
   line-height: 24px;
 }
 
 /* «Без описания» — приглушённым. */
-.operation-row__description--empty {
+.operations-table__description--empty {
   color: rgba(0, 0, 0, 0.65);
 }
 
-/* Дата словами — последней строкой, приглушённая. */
-.operation-row__date {
-  display: block;
+/* Дата словами — приглушённая. */
+.operations-table__date {
   color: rgba(0, 0, 0, 0.65);
   font-size: 14px;
   line-height: 22px;
 }
 
 /*
- * Кнопка перехода — рядом с кнопкой изменения и не сжимается: при длинном описании переносится
- * текст строки (кнопка изменения), а кнопка перехода остаётся справа, в пределах экрана шириной
- * 320 px. Подпись кнопки не переносится (antd, `white-space: nowrap`). Высота цели касания —
- * не ниже 44 px (то же правило `accounts-dialog__button`, что у кнопок окон раздела «Счета»).
+ * Длинное описание и крупная сумма переносятся внутри ячейки и не выталкивают кнопку
+ * перехода за край экрана шириной 320 px: класс `operations-table` висит на корне таблицы
+ * antd. Фиксированных ширин у столбцов нет.
  */
-.operation-row__action {
-  flex: 0 0 auto;
-  min-height: 44px;
+.operations-table .ant-table-cell {
+  overflow-wrap: anywhere;
 }
 
 /*
